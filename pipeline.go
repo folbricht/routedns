@@ -187,6 +187,12 @@ func (c *Pipeline) start() {
 						if a == nil {
 							c.metrics.err.Add("read", 1)
 							log.Warn("read failed", "error", err)
+							if err == dns.ErrShortRead {
+								switch conn.Conn.(type) {
+								case net.PacketConn, *dtlsConn:
+									continue
+								}
+							}
 							close(done) // tell the writer to not use this connection anymore
 							wg.Done()
 							return
