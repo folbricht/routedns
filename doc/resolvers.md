@@ -294,7 +294,7 @@ DTLS resolvers are instantiated with `protocol = "dtls"` in the resolvers sectio
 Options:
 
 - All [common resolver options](#resolvers).
-- `ca`, `client-crt`, `client-key` - [TLS options](#resolvers) for validating the server and presenting a client certificate. `server-name` is not supported for DTLS.
+- `ca`, `client-crt`, `client-key`, `server-name` - [TLS options](#resolvers) for validating the server and presenting a client certificate.
 - `edns0-udp-size` - Set the EDNS0 UDP size in queries sent upstream. Optional.
 - `psk` - Pre-shared key, hex-encoded, used instead of certificates. See [Pre-Shared Keys](#pre-shared-keys). Optional.
 - `psk-identity` - Identity naming the key, sent to the server during the handshake. Required when `psk` is set.

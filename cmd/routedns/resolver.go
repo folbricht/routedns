@@ -135,6 +135,7 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 		if err != nil {
 			return fmt.Errorf("resolver '%s': %w", id, err)
 		}
+		dtlsConfig.ServerName = r.ServerName
 		opt := rdns.DTLSClientOptions{
 			BootstrapAddr: r.BootstrapAddr,
 			LocalAddr:     net.ParseIP(r.LocalAddr),
