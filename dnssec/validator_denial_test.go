@@ -10,19 +10,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// denialEnv is a signed root -> child. chain of trust with a mock resolver,
-// used by the denial-of-existence tests. Tests craft the authority section of
-// a negative response and validate it against this environment.
+// denialEnv is a signed root -> child. -> sub.child. chain of trust with a mock
+// resolver, used by the denial-of-existence tests. Tests craft a response and
+// validate it against this environment.
 type denialEnv struct {
 	v            *Validator
 	now          time.Time
+	rootZSK      *dns.DNSKEY
+	rootZSKpriv  crypto.Signer
 	childZSK     *dns.DNSKEY
 	childZSKpriv crypto.Signer
+	subZSK       *dns.DNSKEY
+	subZSKpriv   crypto.Signer
+
+	// Records the resolver responds with
+	answer, authority map[rrsetKey][]dns.RR
 }
 
 // newSignedChildEnv builds a validator anchored at a generated root key, with
-// "child." properly delegated and signed (DS + DNSKEY), served by a mock
-// resolver. The child ZSK is returned so callers can sign NSEC/NSEC3 proofs.
+// "child." and "sub.child." properly delegated and signed (DS + DNSKEY), as well
+// as "unsigned." provably not, served by a mock resolver. The ZSKs are returned
+// so callers can sign records and NSEC/NSEC3 proofs.
 func newSignedChildEnv(t *testing.T) denialEnv {
 	t.Helper()
 	now := time.Now()
@@ -38,23 +46,32 @@ func newSignedChildEnv(t *testing.T) denialEnv {
 	childDS := childKSK.ToDS(dns.SHA256)
 	childDSSig := signRRset(t, rootZSK, rootZSKpriv, now, []dns.RR{childDS})
 
+	subKSK, subKSKpriv := genKey(t, "sub.child.", 257)
+	subZSK, subZSKpriv := genKey(t, "sub.child.", 256)
+	subDNSKEYSig := signRRset(t, subKSK, subKSKpriv, now, []dns.RR{subZSK, subKSK})
+
+	subDS := subKSK.ToDS(dns.SHA256)
+	subDSSig := signRRset(t, childZSK, childZSKpriv, now, []dns.RR{subDS})
+
+	unsignedNSEC, unsignedNSECSig := signNSEC(t, rootZSK, rootZSKpriv, now,
+		"unsigned.", "v.", []uint16{dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC})
+
+	answer := map[rrsetKey][]dns.RR{
+		{".", dns.TypeDNSKEY}:          {rootZSK, rootKSK, rootDNSKEYSig},
+		{"child.", dns.TypeDNSKEY}:     {childZSK, childKSK, childDNSKEYSig},
+		{"child.", dns.TypeDS}:         {childDS, childDSSig},
+		{"sub.child.", dns.TypeDNSKEY}: {subZSK, subKSK, subDNSKEYSig},
+		{"sub.child.", dns.TypeDS}:     {subDS, subDSSig},
+	}
+	authority := map[rrsetKey][]dns.RR{
+		{"unsigned.", dns.TypeDS}: {unsignedNSEC, unsignedNSECSig},
+	}
 	resolver := func(q *dns.Msg) (*dns.Msg, error) {
 		a := new(dns.Msg)
 		a.SetReply(q)
-		name := dns.CanonicalName(q.Question[0].Name)
-		switch q.Question[0].Qtype {
-		case dns.TypeDNSKEY:
-			switch name {
-			case ".":
-				a.Answer = []dns.RR{rootZSK, rootKSK, rootDNSKEYSig}
-			case "child.":
-				a.Answer = []dns.RR{childZSK, childKSK, childDNSKEYSig}
-			}
-		case dns.TypeDS:
-			if name == "child." {
-				a.Answer = []dns.RR{childDS, childDSSig}
-			}
-		}
+		key := rrsetKey{dns.CanonicalName(q.Question[0].Name), q.Question[0].Qtype}
+		a.Answer = answer[key]
+		a.Ns = authority[key]
 		return a, nil
 	}
 
@@ -62,7 +79,53 @@ func newSignedChildEnv(t *testing.T) denialEnv {
 	rootAnchor := rootKSK.ToDS(dns.SHA256)
 	v.SetAnchor(".", rootAnchor.KeyTag, rootAnchor.Algorithm, rootAnchor.DigestType, rootAnchor.Digest)
 
-	return denialEnv{v: v, now: now, childZSK: childZSK, childZSKpriv: childZSKpriv}
+	return denialEnv{
+		v: v, now: now,
+		rootZSK: rootZSK, rootZSKpriv: rootZSKpriv,
+		childZSK: childZSK, childZSKpriv: childZSKpriv,
+		subZSK: subZSK, subZSKpriv: subZSKpriv,
+		answer: answer, authority: authority,
+	}
+}
+
+// signed parses a record and returns it with an RRSIG from the child. zone.
+func (env denialEnv) signed(t *testing.T, record string) []dns.RR {
+	t.Helper()
+	rr, err := dns.NewRR(record)
+	require.NoError(t, err)
+	return []dns.RR{rr, signRRset(t, env.childZSK, env.childZSKpriv, env.now, []dns.RR{rr})}
+}
+
+// nsec returns an NSEC and its RRSIG from the child. zone.
+func (env denialEnv) nsec(t *testing.T, owner, next string, types ...uint16) []dns.RR {
+	t.Helper()
+	nsec, sig := signNSEC(t, env.childZSK, env.childZSKpriv, env.now, owner, next, types)
+	return []dns.RR{nsec, sig}
+}
+
+// rename changes the owner of records without signing them again, which is how
+// a wildcard is expanded.
+func rename(rrs []dns.RR, owner string) []dns.RR {
+	for _, rr := range rrs {
+		rr.Header().Name = owner
+	}
+	return rrs
+}
+
+func unsignedRR(t *testing.T, record string) dns.RR {
+	t.Helper()
+	rr, err := dns.NewRR(record)
+	require.NoError(t, err)
+	return rr
+}
+
+func response(qname string, qtype uint16, rcode int, answer, ns []dns.RR) *dns.Msg {
+	m := new(dns.Msg)
+	m.SetQuestion(qname, qtype)
+	m.Rcode = rcode
+	m.Answer = answer
+	m.Ns = ns
+	return m
 }
 
 // TestValidateAcceptsNSECNODATA: a signed zone proves "no TLSA at child." with

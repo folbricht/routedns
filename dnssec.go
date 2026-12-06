@@ -135,8 +135,12 @@ func (r *DNSSECValidator) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		return answer, err
 	}
 
-	// Only validate successful responses
-	if answer.Rcode != dns.RcodeSuccess && answer.Rcode != dns.RcodeNameError {
+	// Only set AD on responses validated here, regardless of what upstream claims
+	answer.AuthenticatedData = false
+
+	// Only validate successful responses. RRSIGs aren't signed themselves, so
+	// responses to queries for them can't be validated.
+	if (answer.Rcode != dns.RcodeSuccess && answer.Rcode != dns.RcodeNameError) || qtype == dns.TypeRRSIG {
 		stripDNSSEC(answer, clientSetDo, clientHadEdns0, qtype)
 		return answer, nil
 	}

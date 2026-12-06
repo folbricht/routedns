@@ -416,3 +416,63 @@ func TestDNSSECValidatorDroppedDNSKEYLookup(t *testing.T) {
 	require.NotNil(t, a)
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
 }
+
+// The AD bit from upstream must not make it to the client unless the response
+// was validated.
+func TestDNSSECValidatorClearsUpstreamAD(t *testing.T) {
+	tests := map[string]struct {
+		qtype uint16
+		rcode int
+		opt   DNSSECValidatorOptions
+	}{
+		"failed response":           {dns.TypeA, dns.RcodeRefused, DNSSECValidatorOptions{}},
+		"log-only":                  {dns.TypeA, dns.RcodeSuccess, DNSSECValidatorOptions{LogOnly: true}},
+		"query for RRSIG":           {dns.TypeRRSIG, dns.RcodeSuccess, DNSSECValidatorOptions{}},
+		"query for RRSIG, log-only": {dns.TypeRRSIG, dns.RcodeSuccess, DNSSECValidatorOptions{LogOnly: true}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					a := dnssecResponse(q, test.rcode)
+					a.AuthenticatedData = true
+					return a, nil
+				},
+			}
+			v, err := NewDNSSECValidator("test", upstream, test.opt)
+			require.NoError(t, err)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", test.qtype)
+			a, err := v.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.rcode, a.Rcode)
+			require.NotEmpty(t, a.Answer)
+			require.False(t, a.AuthenticatedData)
+		})
+	}
+}
+
+// An answer with nothing but RRSIGs is turned into an empty one for clients that
+// don't set DO, it must not be presented as an authenticated NODATA.
+func TestDNSSECValidatorRejectsRRSIGOnlyAnswer(t *testing.T) {
+	upstream := &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			a := new(dns.Msg)
+			a.SetReply(q)
+			rrsig, err := dns.NewRR("example.com. 300 IN RRSIG TLSA 13 2 300 20260401000000 20260301000000 12345 example.com. ZmFrZQ==")
+			require.NoError(t, err)
+			a.Answer = []dns.RR{rrsig}
+			return a, nil
+		},
+	}
+	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeTLSA)
+	a, err := v.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+	require.False(t, a.AuthenticatedData)
+}

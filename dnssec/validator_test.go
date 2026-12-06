@@ -11,22 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParentZone(t *testing.T) {
-	tests := []struct {
-		input, expected string
-	}{
-		{"example.com.", "com."},
-		{"com.", "."},
-		{".", "."},
-		{"sub.example.com.", "example.com."},
-	}
-	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
-			require.Equal(t, tc.expected, parentZone(tc.input))
-		})
-	}
-}
-
 func TestGroupRRsByTypeAndName(t *testing.T) {
 	rr1, _ := dns.NewRR("example.com. 300 IN A 1.2.3.4")
 	rr2, _ := dns.NewRR("example.com. 300 IN A 5.6.7.8")
