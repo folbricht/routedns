@@ -705,5 +705,5 @@ func TestBuildChainOfTrustRevokedKeyInRRset(t *testing.T) {
 
 	txt, _ := dns.NewRR(". 300 IN TXT \"forged\"")
 	txtSig := signRRset(t, revoked, revokedPriv, now, []dns.RR{txt})
-	require.Error(t, v.validateRRset([]dns.RR{txt}, []*dns.RRSIG{txtSig}))
+	require.Error(t, v.validateRRset([]dns.RR{txt}, []*dns.RRSIG{txtSig}, nil))
 }

@@ -81,30 +81,109 @@ func (v *Validator) SetAnchor(owner string, tag uint16, alg, digestType uint8, d
 }
 
 // Validate checks the DNSSEC signatures in a DNS response message.
-// It groups the answer section into RRsets, finds covering RRSIGs,
-// and validates each signed RRset against a chain of trust.
+// It groups the answer section into RRsets and validates each of them against
+// a chain of trust. If they don't answer the question, the response must also
+// prove that there is no answer. Returns ErrInsecureDelegation if any part of
+// the response is from a provably unsigned zone and the rest is valid.
 func (v *Validator) Validate(answer *dns.Msg) error {
-	if len(answer.Answer) == 0 {
-		return v.validateDenial(answer)
+	if len(answer.Question) == 0 {
+		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
 	}
-
+	qtype := answer.Question[0].Qtype
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
+	name, answered, synthesized := followAliases(rrsets, answer.Question[0].Name, qtype)
 
+	// An insecure RRset must not hide a bogus one, so look at all of them
+	// before reporting it.
+	var insecure error
 	for key, rrset := range rrsets {
-		rrsigs := sigs[key]
-		if len(rrsigs) == 0 {
-			// Check if this is an insecure delegation by looking for DS in parent
-			zone := rrset[0].Header().Name
-			if err := v.checkInsecureDelegation(zone); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: %s/%s", ErrNoSignature, key.name, dns.TypeToString[key.rrtype])
+		if synthesized[key] {
+			continue
 		}
-		if err := v.validateRRset(rrset, rrsigs); err != nil {
+		err := v.validateAnswerRRset(key, rrset, sigs[key], answer.Ns)
+		if errors.Is(err, ErrInsecureDelegation) {
+			insecure = err
+		} else if err != nil {
 			return err
 		}
 	}
-	return nil
+
+	if !answered || answer.Rcode == dns.RcodeNameError {
+		if err := v.validateDenial(answer, name, qtype); err != nil {
+			return err
+		}
+	}
+	return insecure
+}
+
+// followAliases follows the CNAME and DNAME records in an answer, starting at
+// qname. It returns the name at the end of the chain and whether there are
+// records of type qtype for it, as well as the CNAMEs that were synthesized
+// from a DNAME. Those aren't signed (RFC 6672 §5.3.1), the DNAME is.
+func followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (name string, answered bool, synthesized map[rrsetKey]bool) {
+	name = dns.CanonicalName(qname)
+	synthesized = make(map[rrsetKey]bool)
+
+	// Bounded by the number of RRsets in case the aliases form a loop
+	for range len(rrsets) + 1 {
+		var target string
+		cnameKey := rrsetKey{name: name, rrtype: dns.TypeCNAME}
+		cname := rrsets[cnameKey]
+		if len(cname) > 0 {
+			target = dns.CanonicalName(cname[0].(*dns.CNAME).Target)
+		}
+		if t, ok := dnameTarget(rrsets, name); ok {
+			if len(cname) == 1 && target == t {
+				synthesized[cnameKey] = true
+			}
+			target = t
+		}
+		if hasRRset(rrsets, name, qtype) {
+			return name, true, synthesized
+		}
+		if target == "" {
+			break
+		}
+		name = target
+	}
+	return name, false, synthesized
+}
+
+// dnameTarget returns the name that a DNAME above name, if there is one in
+// rrsets, redirects it to.
+func dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (string, bool) {
+	for n := dns.CountLabel(name) - 1; n > 0; n-- {
+		owner := lastNLabels(name, n)
+		if dname := rrsets[rrsetKey{name: owner, rrtype: dns.TypeDNAME}]; len(dname) > 0 {
+			target := strings.TrimSuffix(name, owner) + dname[0].(*dns.DNAME).Target
+			return dns.CanonicalName(target), true
+		}
+	}
+	return "", false
+}
+
+func hasRRset(rrsets map[rrsetKey][]dns.RR, name string, rrtype uint16) bool {
+	if rrtype != dns.TypeANY {
+		return len(rrsets[rrsetKey{name: name, rrtype: rrtype}]) > 0
+	}
+	for key := range rrsets {
+		if key.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAnswerRRset validates an RRset from the answer section. If it is not
+// signed, it has to be from a provably unsigned zone.
+func (v *Validator) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR) error {
+	if len(sigs) > 0 {
+		return v.validateRRset(rrset, sigs, ns)
+	}
+	if err := v.checkInsecureDelegation(key.name); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s/%s", ErrNoSignature, key.name, dns.TypeToString[key.rrtype])
 }
 
 // checkInsecureDelegation walks the delegation chain from the root toward
@@ -161,8 +240,10 @@ func (v *Validator) proveNoDS(zone string) (bool, error) {
 // a chain of trust to each signer's DNSKEY. An RRset is accepted as soon as one
 // of its RRSIGs verifies; this tolerates ZSK rollovers, where the set carries
 // signatures from both the outgoing and incoming keys and only one is valid
-// against the currently-published DNSKEY RRset.
-func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG) error {
+// against the currently-published DNSKEY RRset. An RRset that was expanded from
+// a wildcard also needs proof, in the authority section ns, that the wildcard
+// applies to its owner name.
+func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR) error {
 	owner := dns.CanonicalName(rrset[0].Header().Name)
 	var lastErr error
 	for _, sig := range sigs {
@@ -183,6 +264,10 @@ func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG) error {
 		}
 		if err := verifyRRSIG(sig, keys, rrset, v.now()); err != nil {
 			lastErr = err
+			continue
+		}
+		if isWildcardExpansion(sig) && !v.wildcardApplies(sig, ns) {
+			lastErr = fmt.Errorf("%w: wildcard expansion to %s", ErrDenialOfExistence, owner)
 			continue
 		}
 		return nil
@@ -415,9 +500,13 @@ func verifyRRSIG(sig *dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Ti
 // verifyAnyRRSIG reports whether any of the given RRSIGs verifies against the
 // supplied keys and RRset. It is used where the signer's keys are already known
 // (e.g. NSEC/NSEC3 denial), so the RRset is authenticated as soon as one
-// signature checks out, tolerating multiple RRSIGs from a key rollover.
+// signature checks out, tolerating multiple RRSIGs from a key rollover. Wildcard
+// expansions are not accepted, see isWildcardExpansion.
 func verifyAnyRRSIG(sigs []*dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Time) bool {
 	for _, sig := range sigs {
+		if isWildcardExpansion(sig) {
+			continue
+		}
 		if verifyRRSIG(sig, keys, rrset, now) == nil {
 			return true
 		}
