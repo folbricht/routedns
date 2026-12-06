@@ -1,8 +1,7 @@
 package dnssec
 
 import (
-	"math"
-	"sync"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,14 +38,15 @@ func TestFilterKeysByDS(t *testing.T) {
 	require.NotNil(t, ds)
 
 	// Matching should return the key
-	matched := filterKeysByDS([]*dns.DNSKEY{rootKSK}, []*dns.DS{ds})
+	v := NewValidator().newValidation(nil)
+	matched := v.filterKeysByDS([]*dns.DNSKEY{rootKSK}, []*dns.DS{ds})
 	require.Len(t, matched, 1)
 	require.Same(t, rootKSK, matched[0])
 
 	// Wrong digest should return nothing
 	badDS := *ds
 	badDS.Digest = "0000000000000000000000000000000000000000000000000000000000000000"
-	matched = filterKeysByDS([]*dns.DNSKEY{rootKSK}, []*dns.DS{&badDS})
+	matched = v.filterKeysByDS([]*dns.DNSKEY{rootKSK}, []*dns.DS{&badDS})
 	require.Empty(t, matched)
 }
 
@@ -88,29 +88,13 @@ func TestValidateEmptyAnswer(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestKeystoreCaching(t *testing.T) {
-	now := time.Now()
-	ks := newKeystore(func() time.Time { return now })
-
-	zskRR, _ := dns.NewRR("example.com. 3600 IN DNSKEY 256 3 13 dGVzdA==")
-	kskRR, _ := dns.NewRR("example.com. 3600 IN DNSKEY 257 3 13 dGVzdA==")
-
-	ks.addDNSKEY("example.com.", []*dns.DNSKEY{zskRR.(*dns.DNSKEY), kskRR.(*dns.DNSKEY)})
-
-	keys := ks.getDNSKEY("example.com.")
-	require.Len(t, keys, 2)
-
-	// Second call should return cached values
-	require.Equal(t, keys, ks.getDNSKEY("example.com."))
-}
-
 func TestKeystoreTTLExpiry(t *testing.T) {
 	now := time.Now()
 	currentTime := now
 	ks := newKeystore(func() time.Time { return currentTime })
 
 	zskRR, _ := dns.NewRR("example.com. 60 IN DNSKEY 256 3 13 dGVzdA==")
-	ks.addDNSKEY("example.com.", []*dns.DNSKEY{zskRR.(*dns.DNSKEY)})
+	ks.addDNSKEY("example.com.", []*dns.DNSKEY{zskRR.(*dns.DNSKEY)}, 60)
 
 	// Should be in cache
 	require.Len(t, ks.getDNSKEY("example.com."), 1)
@@ -122,95 +106,18 @@ func TestKeystoreTTLExpiry(t *testing.T) {
 	require.Nil(t, ks.getDNSKEY("example.com."))
 }
 
-func TestKeystoreDSExpiry(t *testing.T) {
+func TestKeystoreSize(t *testing.T) {
 	now := time.Now()
-	currentTime := now
-	ks := newKeystore(func() time.Time { return currentTime })
-
-	ds := &dns.DS{
-		Hdr: dns.RR_Header{
-			Name:   "example.com.",
-			Rrtype: dns.TypeDS,
-			Class:  dns.ClassINET,
-			Ttl:    60,
-		},
-		KeyTag:     12345,
-		Algorithm:  dns.RSASHA256,
-		DigestType: dns.SHA256,
-		Digest:     "ABCD",
+	ks := newKeystore(func() time.Time { return now })
+	for i := range 2 * maxKeystoreZones {
+		ks.addDNSKEY(fmt.Sprintf("%d.", i), []*dns.DNSKEY{{}}, 60)
 	}
-	ks.addDS("example.com.", ds)
+	require.Len(t, ks.zones, maxKeystoreZones)
 
-	// Should be in cache
-	result := ks.getDS("example.com.")
-	require.Len(t, result, 1)
-
-	// Advance past TTL
-	currentTime = now.Add(61 * time.Second)
-
-	// Should be expired
-	result = ks.getDS("example.com.")
-	require.Nil(t, result)
-}
-
-// TestKeystoreDSMerge verifies that adding multiple DS records for the same
-// owner accumulates them rather than replacing, so that multiple trust anchors
-// (e.g. the root KSK-2017 and KSK-2024) all remain usable.
-func TestKeystoreDSMerge(t *testing.T) {
-	now := time.Now()
-	currentTime := now
-	ks := newKeystore(func() time.Time { return currentTime })
-
-	newDS := func(tag uint16, ttl uint32) *dns.DS {
-		return &dns.DS{
-			Hdr:        dns.RR_Header{Name: ".", Rrtype: dns.TypeDS, Class: dns.ClassINET, Ttl: ttl},
-			KeyTag:     tag,
-			Algorithm:  dns.RSASHA256,
-			DigestType: dns.SHA256,
-			Digest:     "ABCD",
-		}
-	}
-
-	ks.addDS(".", newDS(20326, math.MaxUint32))
-	ks.addDS(".", newDS(38696, 3600))
-
-	result := ks.getDS(".")
-	require.Len(t, result, 2)
-
-	tags := []uint16{result[0].KeyTag, result[1].KeyTag}
-	require.Contains(t, tags, uint16(20326))
-	require.Contains(t, tags, uint16(38696))
-
-	// Expiry must reflect the lowest TTL across the merged set (3600s).
-	currentTime = now.Add(3601 * time.Second)
-	require.Nil(t, ks.getDS("."))
-}
-
-// TestGetItemConcurrent verifies that concurrent getItem calls for the same
-// name all return the same entry. Before the double-checked lock, two callers
-// could each insert a fresh entry and the second would overwrite the first,
-// leaving one caller with an orphaned entry whose writes are lost.
-func TestGetItemConcurrent(t *testing.T) {
-	ks := newKeystore(time.Now)
-
-	const n = 64
-	items := make([]*keystoreEntry, n)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			<-start
-			items[i] = ks.getItem("example.com.")
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-
-	for i := 1; i < n; i++ {
-		require.Same(t, items[0], items[i], "all callers must share one entry")
-	}
+	// Expired ones go first
+	now = now.Add(61 * time.Second)
+	ks.addDNSKEY("child.", []*dns.DNSKEY{{}}, 60)
+	require.Len(t, ks.zones, 1)
 }
 
 func TestBuildChainOfTrustCaching(t *testing.T) {
@@ -230,7 +137,7 @@ func TestBuildChainOfTrustCaching(t *testing.T) {
 	v.SetAnchor(".", 20326, dns.RSASHA256, dns.SHA256, "E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D")
 
 	// First call will trigger a lookup (and fail due to no DNSKEY)
-	_, err := v.buildChainOfTrust(".")
+	_, err := v.newValidation(nil).buildChainOfTrust(".")
 	require.Error(t, err) // Expected to fail since mock returns no keys
 
 	count1 := lookupCount.Load()

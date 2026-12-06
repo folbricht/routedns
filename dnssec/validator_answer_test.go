@@ -117,6 +117,17 @@ func TestValidateRejectsDenialFromParent(t *testing.T) {
 	require.Error(t, env.v.Validate(response("www.d.child.", dns.TypeA, dns.RcodeNameError, nil, dname)))
 }
 
+// TestValidateRejectsDenialFromOtherZone: the last NSEC of a zone seems to cover
+// everything after it, including names that aren't in the zone.
+func TestValidateRejectsDenialFromOtherZone(t *testing.T) {
+	env := newSignedChildEnv(t)
+	nsec, sig := signNSEC(t, env.subZSK, env.subZSKpriv, env.now, "sub.child.", "sub.child.", []uint16{dns.TypeNS, dns.TypeSOA})
+	ns := []dns.RR{nsec, sig}
+
+	require.NoError(t, env.v.Validate(response("www.sub.child.", dns.TypeA, dns.RcodeNameError, nil, ns)))
+	require.Error(t, env.v.Validate(response("www.child.", dns.TypeA, dns.RcodeNameError, nil, ns)))
+}
+
 // TestValidateRejectsNSEC3DenialFromParent is the same for NSEC3, where the
 // parent also has records that cover the hash of any name in the child zone.
 func TestValidateRejectsNSEC3DenialFromParent(t *testing.T) {
@@ -211,4 +222,90 @@ func TestValidateWildcard(t *testing.T) {
 	// The NSEC of the wildcard doesn't deny types for the names it matches
 	ns := rename(env.nsec(t, "*.child.", "x.child.", dns.TypeA), "www.child.")
 	require.Error(t, env.v.Validate(response("www.child.", dns.TypeTLSA, dns.RcodeSuccess, nil, ns)))
+}
+
+// TestValidateEmptyNonTerminal: a name without records exists if there are names
+// below it. NXDOMAIN for it would deny those as well.
+func TestValidateEmptyNonTerminal(t *testing.T) {
+	env := newSignedChildEnv(t)
+	ns := env.nsec(t, "child.", "host.ent.child.", dns.TypeNS, dns.TypeSOA)
+
+	require.NoError(t, env.v.Validate(response("ent.child.", dns.TypeA, dns.RcodeSuccess, nil, ns)))
+	require.Error(t, env.v.Validate(response("ent.child.", dns.TypeA, dns.RcodeNameError, nil, ns)))
+
+	require.NoError(t, env.v.Validate(response("e.child.", dns.TypeA, dns.RcodeNameError, nil, ns)))
+	require.Error(t, env.v.Validate(response("e.child.", dns.TypeA, dns.RcodeSuccess, nil, ns)))
+}
+
+// TestValidateOptOut: an opt-out NSEC3 doesn't prove that there isn't an unsigned
+// delegation, so what depends on one isn't authenticated.
+func TestValidateOptOut(t *testing.T) {
+	env := newSignedChildEnv(t)
+	chain := func(flags uint8) []dns.RR {
+		ns := signNSEC3Chain(t, env.childZSK, env.childZSKpriv, env.now, "child.",
+			[]string{"child.", "sub.child.", "*.child."},
+			map[string][]uint16{
+				"child.":     {dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeDNSKEY},
+				"sub.child.": {dns.TypeNS, dns.TypeDS, dns.TypeRRSIG},
+				"*.child.":   {dns.TypeA, dns.TypeRRSIG},
+			})
+		for i := 0; i < len(ns); i += 2 {
+			ns[i].(*dns.NSEC3).Flags = flags
+			ns[i+1] = signRRset(t, env.childZSK, env.childZSKpriv, env.now, ns[i:i+1])
+		}
+		return ns
+	}
+	a := rename(env.signed(t, "*.child. 300 IN A 192.0.2.1"), "nx.child.")
+
+	require.NoError(t, env.v.Validate(response("nx.child.", dns.TypeA, dns.RcodeSuccess, a, chain(0))))
+	require.NoError(t, env.v.Validate(response("nx.child.", dns.TypeAAAA, dns.RcodeSuccess, nil, chain(0))))
+
+	for _, answer := range []*dns.Msg{
+		response("nx.child.", dns.TypeA, dns.RcodeSuccess, a, chain(1)),
+		response("nx.child.", dns.TypeAAAA, dns.RcodeSuccess, nil, chain(1)),
+		response("nx.child.", dns.TypeDS, dns.RcodeSuccess, nil, chain(1)),
+		response("nx.child.", dns.TypeA, dns.RcodeNameError, nil, chain(1)),
+	} {
+		require.ErrorIs(t, env.v.Validate(answer), ErrInsecureDelegation, answer.Question[0].String())
+	}
+
+	// Signed names aren't affected, including those in a signed child zone
+	qnames := []string{"sub.child."}
+	for c := 'a'; c <= 'z'; c++ {
+		qnames = append(qnames, string(c)+".sub.child.")
+	}
+	for _, qname := range qnames {
+		err := env.v.Validate(response(qname, dns.TypeDS, dns.RcodeSuccess, nil, chain(1)))
+		require.Error(t, err, qname)
+		require.NotErrorIs(t, err, ErrInsecureDelegation, qname)
+	}
+}
+
+func TestValidateANY(t *testing.T) {
+	env := newSignedChildEnv(t)
+	require.Error(t, env.v.Validate(response("www.child.", dns.TypeANY, dns.RcodeSuccess, nil, env.nsec(t, "www.child.", "x.child.", dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC))))
+	require.NoError(t, env.v.Validate(response("www.child.", dns.TypeANY, dns.RcodeSuccess, nil, env.nsec(t, "www.child.", "x.child.", dns.TypeRRSIG, dns.TypeNSEC))))
+}
+
+// TestValidateAuthority: a valid response has no unauthenticated records in the
+// authority section.
+func TestValidateAuthority(t *testing.T) {
+	env := newSignedChildEnv(t)
+	a := env.signed(t, "www.child. 300 IN A 192.0.2.1")
+	soa := env.signed(t, "child. 300 IN SOA ns.child. host.child. 1 2 3 4 5")
+	nsec := env.nsec(t, "www.child.", "x.child.", dns.TypeA)
+	ns := unsignedRR(t, "child. 300 IN NS ns.evil.")
+
+	answer := response("www.child.", dns.TypeA, dns.RcodeSuccess, a, []dns.RR{ns})
+	require.NoError(t, env.v.Validate(answer))
+	require.Empty(t, answer.Ns)
+
+	answer = response("www.child.", dns.TypeAAAA, dns.RcodeSuccess, nil, slices.Concat(soa, []dns.RR{ns}, nsec))
+	require.NoError(t, env.v.Validate(answer))
+	require.Equal(t, slices.Concat(soa, nsec), answer.Ns)
+
+	// Nothing to authenticate in unsigned zones
+	answer = response("unsigned.", dns.TypeA, dns.RcodeSuccess, []dns.RR{unsignedRR(t, "unsigned. 300 IN A 192.0.2.1")}, []dns.RR{ns})
+	require.ErrorIs(t, env.v.Validate(answer), ErrInsecureDelegation)
+	require.Len(t, answer.Ns, 1)
 }

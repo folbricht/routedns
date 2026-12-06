@@ -476,3 +476,27 @@ func TestDNSSECValidatorRejectsRRSIGOnlyAnswer(t *testing.T) {
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
 	require.False(t, a.AuthenticatedData)
 }
+
+func TestDNSSECValidatorOtherClass(t *testing.T) {
+	txt, _ := dns.NewRR("version.bind. 0 CH TXT \"1\"")
+	upstream := &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			a := new(dns.Msg)
+			a.SetReply(q)
+			a.AuthenticatedData = true
+			a.Answer = []dns.RR{txt}
+			return a, nil
+		},
+	}
+	v, err := NewDNSSECValidator("test-dnssec", upstream, DNSSECValidatorOptions{})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("version.bind.", dns.TypeTXT)
+	q.Question[0].Qclass = dns.ClassCHAOS
+	a, err := v.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, dns.RcodeSuccess, a.Rcode)
+	require.Equal(t, []dns.RR{txt}, a.Answer)
+	require.False(t, a.AuthenticatedData)
+}

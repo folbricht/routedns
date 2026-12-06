@@ -20,10 +20,19 @@ var (
 	ErrInsecureDelegation   = errors.New("dnssec: insecure delegation")
 	ErrSignerOutOfBailiwick = errors.New("dnssec: RRSIG signer name out of bailiwick")
 	ErrDenialOfExistence    = errors.New("dnssec: denial of existence not proven")
+	ErrLimitExceeded        = errors.New("dnssec: too much work to validate response")
+)
+
+// Limits on the work done for a single response. A malicious zone can make it
+// arbitrarily expensive otherwise (CVE-2023-50387, CVE-2023-50868).
+const (
+	maxLookups   = 100 // DNS queries
+	maxCryptoOps = 256 // Signature verifications and hashes
 )
 
 type Validator struct {
-	ks *keystore
+	ks      *keystore
+	anchors map[string][]*dns.DS
 
 	now      func() time.Time
 	resolver func(q *dns.Msg) (*dns.Msg, error)
@@ -49,7 +58,8 @@ func WithResolver(f func(q *dns.Msg) (*dns.Msg, error)) ValidatorOption {
 
 func NewValidator(opts ...ValidatorOption) *Validator {
 	v := &Validator{
-		now: time.Now,
+		anchors: make(map[string][]*dns.DS),
+		now:     time.Now,
 		resolver: func(q *dns.Msg) (*dns.Msg, error) {
 			return dns.Exchange(q, "1.1.1.1:53")
 		},
@@ -62,12 +72,13 @@ func NewValidator(opts ...ValidatorOption) *Validator {
 }
 
 // SetAnchor adds a trust anchor to the validator. Typically the owner would be "." for the root key,
-// but other anchors on sub-domains can be set as well. Inserts a permanent (max TTL) DS record for
-// the given owner.
+// but other anchors on sub-domains can be set as well, which are then used for names below those.
+// Must not be called concurrently with Validate.
 func (v *Validator) SetAnchor(owner string, tag uint16, alg, digestType uint8, digest string) {
+	owner = dns.CanonicalName(owner)
 	ds := &dns.DS{
 		Hdr: dns.RR_Header{
-			Name:   dns.CanonicalName(owner),
+			Name:   owner,
 			Rrtype: dns.TypeDS,
 			Class:  dns.ClassINET,
 			Ttl:    math.MaxUint32,
@@ -77,19 +88,61 @@ func (v *Validator) SetAnchor(owner string, tag uint16, alg, digestType uint8, d
 		DigestType: digestType,
 		Digest:     strings.ToUpper(digest),
 	}
-	v.ks.addDS(owner, ds)
+	v.anchors[owner] = append(v.anchors[owner], ds)
+}
+
+// validation is the state of validating a single response.
+type validation struct {
+	*Validator
+
+	// Authority section of the response
+	ns       []dns.RR
+	nsRRsets map[rrsetKey][]dns.RR
+	nsSigs   map[rrsetKey][]*dns.RRSIG
+	signers  map[rrsetKey]string // Set by nsSigners()
+
+	noDS      map[string]bool // Names without DS, true if it's an insecure delegation
+	hashes    map[nsec3Hash]string
+	lookups   int // Remaining DNS queries
+	cryptoOps int // Remaining signature verifications and hashes
+}
+
+func (v *Validator) newValidation(ns []dns.RR) *validation {
+	rrsets, sigs := groupRRsByTypeAndName(ns)
+	return &validation{
+		Validator: v,
+		ns:        ns,
+		nsRRsets:  rrsets,
+		nsSigs:    sigs,
+		noDS:      make(map[string]bool),
+		hashes:    make(map[nsec3Hash]string),
+		lookups:   maxLookups,
+		cryptoOps: maxCryptoOps,
+	}
+}
+
+// spendCryptoOp fails once the limit for the response is reached.
+func (v *validation) spendCryptoOp() error {
+	if v.cryptoOps <= 0 {
+		return ErrLimitExceeded
+	}
+	v.cryptoOps--
+	return nil
 }
 
 // Validate checks the DNSSEC signatures in a DNS response message.
 // It groups the answer section into RRsets and validates each of them against
 // a chain of trust. If they don't answer the question, the response must also
 // prove that there is no answer. Returns ErrInsecureDelegation if any part of
-// the response is from a provably unsigned zone and the rest is valid.
+// the response is from a provably unsigned zone and the rest is valid. Otherwise,
+// the TTLs in a valid response are limited to what the signatures allow, and
+// records that aren't authenticated are removed from the authority section.
 func (v *Validator) Validate(answer *dns.Msg) error {
 	if len(answer.Question) == 0 {
 		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
 	}
 	qtype := answer.Question[0].Qtype
+	val := v.newValidation(answer.Ns)
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
 	name, answered, synthesized := followAliases(rrsets, answer.Question[0].Name, qtype)
 
@@ -100,7 +153,7 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 		if synthesized[key] {
 			continue
 		}
-		err := v.validateAnswerRRset(key, rrset, sigs[key], answer.Ns)
+		err := val.validateAnswerRRset(key, rrset, sigs[key])
 		if errors.Is(err, ErrInsecureDelegation) {
 			insecure = err
 		} else if err != nil {
@@ -109,11 +162,41 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 	}
 
 	if !answered || answer.Rcode == dns.RcodeNameError {
-		if err := v.validateDenial(answer, name, qtype); err != nil {
+		if err := val.validateDenial(name, qtype, answer.Rcode); err != nil {
 			return err
 		}
 	}
+	if insecure == nil {
+		answer.Ns = val.authenticatedNs()
+	}
 	return insecure
+}
+
+// nsSigners returns the names of the zones that signed the RRsets in the
+// authority section, without those that aren't valid. Nothing in there should be
+// expanded from a wildcard, see isWildcardExpansion.
+func (v *validation) nsSigners() map[rrsetKey]string {
+	if v.signers == nil {
+		v.signers = make(map[rrsetKey]string)
+		for key, rrset := range v.nsRRsets {
+			sig, err := v.verifyRRset(rrset, v.nsSigs[key])
+			if err == nil && !isWildcardExpansion(sig) {
+				v.signers[key] = dns.CanonicalName(sig.SignerName)
+			}
+		}
+	}
+	return v.signers
+}
+
+// authenticatedNs returns the valid records in the authority section.
+func (v *validation) authenticatedNs() []dns.RR {
+	var ns []dns.RR
+	for _, rr := range v.ns {
+		if _, ok := v.nsSigners()[keyOf(rr)]; ok {
+			ns = append(ns, rr)
+		}
+	}
+	return ns
 }
 
 // followAliases follows the CNAME and DNAME records in an answer, starting at
@@ -176,9 +259,9 @@ func hasRRset(rrsets map[rrsetKey][]dns.RR, name string, rrtype uint16) bool {
 
 // validateAnswerRRset validates an RRset from the answer section. If it is not
 // signed, it has to be from a provably unsigned zone.
-func (v *Validator) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR) error {
+func (v *validation) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs []*dns.RRSIG) error {
 	if len(sigs) > 0 {
-		return v.validateRRset(rrset, sigs, ns)
+		return v.validateRRset(rrset, sigs)
 	}
 	if err := v.checkInsecureDelegation(key.name); err != nil {
 		return err
@@ -188,21 +271,32 @@ func (v *Validator) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs []*dn
 
 // checkInsecureDelegation returns ErrInsecureDelegation if name is in a provably
 // unsigned zone.
-func (v *Validator) checkInsecureDelegation(name string) error {
+func (v *validation) checkInsecureDelegation(name string) error {
 	_, _, err := v.findZone(name)
 	return err
 }
 
-// validateRRset validates a set of RRs against the provided RRSIGs by building
-// a chain of trust to each signer's DNSKEY. An RRset is accepted as soon as one
-// of its RRSIGs verifies; this tolerates ZSK rollovers, where the set carries
-// signatures from both the outgoing and incoming keys and only one is valid
-// against the currently-published DNSKEY RRset. An RRset that was expanded from
-// a wildcard also needs proof, in the authority section ns, that the wildcard
-// applies to its owner name.
-func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR) error {
+// validateRRset validates a set of RRs against the provided RRSIGs. One that was
+// expanded from a wildcard also needs proof, in the authority section, that the
+// wildcard applies to its owner name.
+func (v *validation) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG) error {
+	sig, err := v.verifyRRset(rrset, sigs)
+	if err != nil {
+		return err
+	}
+	if isWildcardExpansion(sig) {
+		return v.validateWildcard(sig)
+	}
+	return nil
+}
+
+// verifyRRset returns the first of the provided RRSIGs that verifies, by building
+// a chain of trust to each signer's DNSKEY. One is enough; this tolerates ZSK
+// rollovers, where the set carries signatures from both the outgoing and incoming
+// keys and only one is valid against the currently-published DNSKEY RRset.
+func (v *validation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.RRSIG, error) {
 	owner := dns.CanonicalName(rrset[0].Header().Name)
-	var lastErr error
+	lastErr := ErrNoSignature
 	for _, sig := range sigs {
 		// RFC 4035 §5.3.1: the RRSIG Signer's Name MUST be the zone that
 		// contains the RRset, i.e. equal to or an ancestor of the owner name.
@@ -219,22 +313,18 @@ func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR
 			lastErr = err
 			continue
 		}
-		if err := verifyRRSIG(sig, keys, rrset, v.now()); err != nil {
+		if err := v.verifyRRSIG(sig, keys, rrset); err != nil {
 			lastErr = err
 			continue
 		}
-		if isWildcardExpansion(sig) && !v.wildcardApplies(sig, ns) {
-			lastErr = fmt.Errorf("%w: wildcard expansion to %s", ErrDenialOfExistence, owner)
-			continue
-		}
-		return nil
+		return sig, nil
 	}
-	return lastErr
+	return nil, lastErr
 }
 
-// buildChainOfTrust builds a DNSSEC chain of trust from the root trust anchor
-// down to the specified zone. It returns the validated DNSKEY RRset of the zone.
-func (v *Validator) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
+// buildChainOfTrust builds a DNSSEC chain of trust from the trust anchor down to
+// the specified zone. It returns the validated DNSKEY RRset of the zone.
+func (v *validation) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
 	found, keys, err := v.findZone(zone)
 	if err != nil {
 		return nil, err
@@ -245,57 +335,43 @@ func (v *Validator) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
 	return keys, nil
 }
 
-// findZone follows the chain of trust from the root toward name. It returns the
-// zone that name is in and its validated DNSKEY RRset, or ErrInsecureDelegation
-// at the first cut where the parent authentically proves (via signed NSEC/NSEC3)
-// that no DS record exists. An empty DS response without such proof is bogus,
-// not insecure (RFC 4035 §5.2, RFC 6840 §5.2).
-func (v *Validator) findZone(name string) (zone string, keys []*dns.DNSKEY, err error) {
+// findZone follows the chain of trust from the closest trust anchor toward name.
+// It returns the zone that name is in and its validated DNSKEY RRset, or
+// ErrInsecureDelegation at the first cut where the parent authentically proves
+// (via signed NSEC/NSEC3) that no DS record exists. An empty DS response without
+// such proof is bogus, not insecure (RFC 4035 §5.2, RFC 6840 §5.2).
+func (v *validation) findZone(name string) (zone string, keys []*dns.DNSKEY, err error) {
 	name = dns.CanonicalName(name)
 
-	// Start at the closest zone with cached keys
+	// Start at the closest zone with cached keys or a trust anchor
 	n := dns.CountLabel(name)
-	for ; n > 0; n-- {
-		if keys = v.ks.getDNSKEY(lastNLabels(name, n)); keys != nil {
+	for ; n >= 0; n-- {
+		zone = lastNLabels(name, n)
+		if keys = v.ks.getDNSKEY(zone); keys != nil {
+			break
+		}
+		if anchors := v.anchors[zone]; len(anchors) > 0 {
+			if keys, err = v.zoneKeys(zone, anchors); err != nil {
+				return "", nil, err
+			}
 			break
 		}
 	}
-	zone = lastNLabels(name, n)
-	if zone == "." {
-		anchors := v.ks.getDS(".")
-		if len(anchors) == 0 {
-			return "", nil, ErrNoTrustAnchor
-		}
-		if keys, err = v.zoneKeys(".", anchors); err != nil {
-			return "", nil, err
-		}
+	if n < 0 {
+		return "", nil, ErrNoTrustAnchor
 	}
 
 	for n++; n <= dns.CountLabel(name); n++ {
 		child := lastNLabels(name, n)
-		ds, sigs, resp, err := v.lookupDS(child)
+		ds, insecure, err := v.lookupDS(child, keys)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to lookup DS for %s: %w", child, err)
+			return "", nil, err
+		}
+		if insecure {
+			return "", nil, fmt.Errorf("%w: %s", ErrInsecureDelegation, child)
 		}
 		if len(ds) == 0 {
-			insecure, err := verifyDSDenial(resp, child, keys, v.now())
-			if err != nil {
-				return "", nil, err
-			}
-			if insecure {
-				return "", nil, fmt.Errorf("%w: %s", ErrInsecureDelegation, child)
-			}
 			continue // Not a zone cut
-		}
-		if len(sigs) == 0 {
-			return "", nil, fmt.Errorf("%w: DS for %s", ErrNoSignature, child)
-		}
-		dsRRset := make([]dns.RR, len(ds))
-		for i, d := range ds {
-			dsRRset[i] = d
-		}
-		if !verifyAnyRRSIG(sigs, keys, dsRRset, v.now()) {
-			return "", nil, fmt.Errorf("%w: DS RRSIG for %s", ErrSignatureInvalid, child)
 		}
 		zone = child
 		if keys, err = v.zoneKeys(zone, ds); err != nil {
@@ -305,11 +381,60 @@ func (v *Validator) findZone(name string) (zone string, keys []*dns.DNSKEY, err 
 	return zone, keys, nil
 }
 
+// lookupDS returns the authenticated DS records for name, given the keys of the
+// zone above it. If there are none, it returns whether name is an insecure
+// delegation as opposed to not being a delegation at all.
+func (v *validation) lookupDS(name string, keys []*dns.DNSKEY) (ds []*dns.DS, insecure bool, err error) {
+	if insecure, ok := v.noDS[name]; ok {
+		return nil, insecure, nil
+	}
+	rrset, sigs, ns, err := v.lookup(name, dns.TypeDS)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rrset) == 0 {
+		insecure, err := v.verifyDSDenial(ns, name, keys)
+		if err == nil {
+			v.noDS[name] = insecure
+		}
+		return nil, insecure, err
+	}
+	if len(sigs) == 0 {
+		return nil, false, fmt.Errorf("%w: DS for %s", ErrNoSignature, name)
+	}
+	if !v.verifyAnyRRSIG(sigs, keys, rrset) {
+		return nil, false, fmt.Errorf("%w: DS RRSIG for %s", ErrSignatureInvalid, name)
+	}
+	for _, rr := range rrset {
+		if d, ok := rr.(*dns.DS); ok && isSupported(d) {
+			ds = append(ds, d)
+		}
+	}
+	// RFC 4035 §5.2: a zone that only uses unsupported algorithms is treated
+	// as if it was unsigned.
+	return ds, len(ds) == 0, nil
+}
+
+// isSupported reports whether the DNSKEY that ds refers to can be used.
+func isSupported(ds *dns.DS) bool {
+	switch ds.DigestType {
+	case dns.SHA1, dns.SHA256, dns.SHA384:
+	default:
+		return false
+	}
+	switch ds.Algorithm {
+	case dns.RSASHA1, dns.RSASHA1NSEC3SHA1, dns.RSASHA256, dns.RSASHA512,
+		dns.ECDSAP256SHA256, dns.ECDSAP384SHA384, dns.ED25519:
+		return true
+	}
+	return false
+}
+
 // zoneKeys returns the DNSKEY RRset of a zone, validated with its authenticated
 // DS records. RFC 4035 §5.2 forbids using the SEP flag during validation, so any
 // key in the set may sign any RRset in the zone, which is what lets a single
 // combined signing key (CSK) work.
-func (v *Validator) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
+func (v *validation) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
 	// Check cache first
 	if keys := v.ks.getDNSKEY(zone); keys != nil {
 		return keys, nil
@@ -318,15 +443,13 @@ func (v *Validator) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
 	// Fetch DNSKEY records for this zone. The self-signature covers the
 	// whole RRset, but keys without the Zone flag or with the Revoke flag
 	// (RFC 5011) can't authenticate data.
-	dnskeys, dnsSigs, err := v.lookupDNSKEY(zone)
+	rrset, sigs, _, err := v.lookup(zone, dns.TypeDNSKEY)
 	if err != nil {
-		return nil, fmt.Errorf("failed to lookup DNSKEY for %s: %w", zone, err)
+		return nil, err
 	}
-	allKeys := make([]dns.RR, len(dnskeys))
 	var keys []*dns.DNSKEY
-	for i, k := range dnskeys {
-		allKeys[i] = k
-		if k.Flags&dns.ZONE != 0 && k.Flags&dns.REVOKE == 0 {
+	for _, rr := range rrset {
+		if k, ok := rr.(*dns.DNSKEY); ok && k.Flags&dns.ZONE != 0 && k.Flags&dns.REVOKE == 0 {
 			keys = append(keys, k)
 		}
 	}
@@ -337,89 +460,52 @@ func (v *Validator) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
 	// RFC 4035 §5.2: the DNSKEY RRset must be signed by a key that itself
 	// chains to an authenticated DS. Restrict candidate signing keys to
 	// those matching a DS before accepting the self-signature.
-	trustedKeys := filterKeysByDS(keys, ds)
+	trustedKeys := v.filterKeysByDS(keys, ds)
 	if len(trustedKeys) == 0 {
 		return nil, fmt.Errorf("no DNSKEY matches DS for %s: %w", zone, ErrDSMismatch)
 	}
-
-	var sigSeen, sigVerified bool
-	for _, sig := range dnsSigs {
-		if dns.CanonicalName(sig.SignerName) != zone || sig.TypeCovered != dns.TypeDNSKEY {
-			continue
-		}
-		sigSeen = true
-		if err := verifyRRSIG(sig, trustedKeys, allKeys, v.now()); err == nil {
-			sigVerified = true
-			break
-		}
-	}
-	if !sigSeen {
+	if len(sigs) == 0 {
 		return nil, fmt.Errorf("%w: no RRSIG covering DNSKEY for %s", ErrNoSignature, zone)
 	}
-	if !sigVerified {
+	if !v.verifyAnyRRSIG(sigs, trustedKeys, rrset) {
 		return nil, fmt.Errorf("DNSKEY self-signature verification failed for %s: %w", zone, ErrSignatureInvalid)
 	}
 
-	// Cache the validated keys
-	v.ks.addDNSKEY(zone, keys)
+	// Cache the validated keys, but not past the DS that makes them trusted
+	var ttl uint32 = math.MaxUint32
+	for _, k := range keys {
+		ttl = min(ttl, k.Hdr.Ttl)
+	}
+	for _, d := range ds {
+		ttl = min(ttl, d.Hdr.Ttl)
+	}
+	v.ks.addDNSKEY(zone, keys, ttl)
 
 	return keys, nil
 }
 
-// lookupDNSKEY queries for DNSKEY records for the given zone and returns
-// the DNSKEYs and RRSIGs from the response.
-func (v *Validator) lookupDNSKEY(name string) (keys []*dns.DNSKEY, sigs []*dns.RRSIG, err error) {
-	q := new(dns.Msg)
-	q.SetQuestion(dns.CanonicalName(name), dns.TypeDNSKEY)
-	q.SetEdns0(4096, true)
-	q.MsgHdr.CheckingDisabled = true
-	a, err := v.resolver(q)
-	if err != nil {
-		return nil, nil, err
+// lookup queries for an RRset and returns it with its RRSIGs, as well as the
+// authority section of the response. Records for other names are ignored.
+func (v *validation) lookup(name string, rrtype uint16) (rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR, err error) {
+	if v.lookups <= 0 {
+		return nil, nil, nil, ErrLimitExceeded
 	}
-	if a.Rcode != dns.RcodeSuccess {
-		return nil, nil, fmt.Errorf("DNSKEY lookup for %q failed: rcode %s", name, dns.RcodeToString[a.Rcode])
-	}
-	for _, rr := range a.Answer {
-		switch r := rr.(type) {
-		case *dns.DNSKEY:
-			keys = append(keys, r)
-		case *dns.RRSIG:
-			sigs = append(sigs, r)
-		}
-	}
-	return
-}
+	v.lookups--
 
-// lookupDS queries for DS records for the given zone and returns the DS
-// records, their covering RRSIGs, and the full response so callers can
-// inspect the authority section for NSEC/NSEC3 denial.
-func (v *Validator) lookupDS(name string) ([]*dns.DS, []*dns.RRSIG, *dns.Msg, error) {
 	q := new(dns.Msg)
-	q.SetQuestion(dns.CanonicalName(name), dns.TypeDS)
+	q.SetQuestion(name, rrtype)
 	q.SetEdns0(4096, true)
 	q.MsgHdr.CheckingDisabled = true
 	a, err := v.resolver(q)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: %w", dns.TypeToString[rrtype], name, err)
 	}
-	var (
-		ds   []*dns.DS
-		sigs []*dns.RRSIG
-	)
-	if a.Rcode == dns.RcodeSuccess {
-		for _, rr := range a.Answer {
-			switch r := rr.(type) {
-			case *dns.DS:
-				ds = append(ds, r)
-			case *dns.RRSIG:
-				if r.TypeCovered == dns.TypeDS {
-					sigs = append(sigs, r)
-				}
-			}
-		}
+	if a.Rcode != dns.RcodeSuccess && a.Rcode != dns.RcodeNameError {
+		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: rcode %s", dns.TypeToString[rrtype], name, dns.RcodeToString[a.Rcode])
 	}
-	return ds, sigs, a, nil
+	rrsets, allSigs := groupRRsByTypeAndName(a.Answer)
+	key := rrsetKey{name: name, rrtype: rrtype}
+	return rrsets[key], allSigs[key], a.Ns, nil
 }
 
 // findKeysByTag returns DNSKEY records matching the given key tag and algorithm.
@@ -434,16 +520,22 @@ func findKeysByTag(keys []*dns.DNSKEY, tag uint16, alg uint8) []*dns.DNSKEY {
 }
 
 // verifyRRSIG attempts to verify an RRSIG against a set of keys and an RRset.
-// It returns nil on the first successful verification.
+// It returns nil on the first successful verification, after limiting the TTL of
+// the RRset to what the RRSIG allows.
 //
 // miekg/dns RRSIG.Verify() performs only the cryptographic check and
 // deliberately ignores the signature's validity period (RFC 4035 §5.3.1
 // step 3 is the caller's responsibility), so the Inception/Expiration window
-// is enforced separately here against now. Without this, an attacker could
-// replay a previously legitimate but expired signature.
-func verifyRRSIG(sig *dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Time) error {
+// is enforced separately here. Without this, an attacker could replay a
+// previously legitimate but expired signature.
+func (v *validation) verifyRRSIG(sig *dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR) error {
+	now := v.now()
 	if !sig.ValidityPeriod(now) {
 		return fmt.Errorf("%w: inception=%d expiration=%d", ErrSignatureExpired, sig.Inception, sig.Expiration)
+	}
+	// Finding the keys isn't free either
+	if err := v.spendCryptoOp(); err != nil {
+		return err
 	}
 	matching := findKeysByTag(keys, sig.KeyTag, sig.Algorithm)
 	if len(matching) == 0 {
@@ -451,13 +543,26 @@ func verifyRRSIG(sig *dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Ti
 	}
 	var lastErr error
 	for _, key := range matching {
-		if err := sig.Verify(key, rrset); err == nil {
+		if err := v.spendCryptoOp(); err != nil {
+			return err
+		}
+		if lastErr = sig.Verify(key, rrset); lastErr == nil {
+			limitTTL(sig, rrset, now)
 			return nil
-		} else {
-			lastErr = err
 		}
 	}
 	return fmt.Errorf("%w: %v", ErrSignatureInvalid, lastErr)
+}
+
+// limitTTL lowers the TTL of an RRset and its RRSIG to the one that was signed
+// and the time left until the signature expires. The TTL in the header isn't
+// signed. RFC 4035 §5.3.3.
+func limitTTL(sig *dns.RRSIG, rrset []dns.RR, now time.Time) {
+	ttl := min(sig.OrigTtl, sig.Expiration-uint32(now.Unix()))
+	sig.Hdr.Ttl = min(sig.Hdr.Ttl, ttl)
+	for _, rr := range rrset {
+		rr.Header().Ttl = min(rr.Header().Ttl, ttl)
+	}
 }
 
 // verifyAnyRRSIG reports whether any of the given RRSIGs verifies against the
@@ -465,24 +570,31 @@ func verifyRRSIG(sig *dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Ti
 // (e.g. NSEC/NSEC3 denial), so the RRset is authenticated as soon as one
 // signature checks out, tolerating multiple RRSIGs from a key rollover. Wildcard
 // expansions are not accepted, see isWildcardExpansion.
-func verifyAnyRRSIG(sigs []*dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR, now time.Time) bool {
+func (v *validation) verifyAnyRRSIG(sigs []*dns.RRSIG, keys []*dns.DNSKEY, rrset []dns.RR) bool {
 	for _, sig := range sigs {
 		if isWildcardExpansion(sig) {
 			continue
 		}
-		if verifyRRSIG(sig, keys, rrset, now) == nil {
+		if v.verifyRRSIG(sig, keys, rrset) == nil {
 			return true
 		}
 	}
 	return false
 }
 
-// filterKeysByDS returns the subset of keys whose computed DS digest matches
-// one of the provided DS records.
-func filterKeysByDS(keys []*dns.DNSKEY, ds []*dns.DS) []*dns.DNSKEY {
+// filterKeysByDS returns the subset of keys that match one of the provided DS
+// records.
+func (v *validation) filterKeysByDS(keys []*dns.DNSKEY, ds []*dns.DS) []*dns.DNSKEY {
 	var result []*dns.DNSKEY
 	for _, key := range keys {
+		tag := key.KeyTag()
 		for _, d := range ds {
+			if d.KeyTag != tag || d.Algorithm != key.Algorithm {
+				continue
+			}
+			if v.spendCryptoOp() != nil {
+				return nil
+			}
 			computed := key.ToDS(d.DigestType)
 			if computed == nil {
 				continue
@@ -502,6 +614,18 @@ type rrsetKey struct {
 	rrtype uint16
 }
 
+// keyOf returns the RRset that rr is in or, if it's an RRSIG, that it covers.
+func keyOf(rr dns.RR) rrsetKey {
+	key := rrsetKey{
+		name:   dns.CanonicalName(rr.Header().Name),
+		rrtype: rr.Header().Rrtype,
+	}
+	if sig, ok := rr.(*dns.RRSIG); ok {
+		key.rrtype = sig.TypeCovered
+	}
+	return key
+}
+
 // groupRRsByTypeAndName groups the RRs in a section into RRsets keyed by
 // (canonical name, type) and extracts all covering RRSIGs. An RRset can carry
 // more than one RRSIG (e.g. during a ZSK rollover, where it is signed by both
@@ -512,20 +636,12 @@ func groupRRsByTypeAndName(section []dns.RR) (map[rrsetKey][]dns.RR, map[rrsetKe
 	sigs := make(map[rrsetKey][]*dns.RRSIG)
 
 	for _, rr := range section {
+		key := keyOf(rr)
 		if sig, ok := rr.(*dns.RRSIG); ok {
-			key := rrsetKey{
-				name:   dns.CanonicalName(sig.Hdr.Name),
-				rrtype: sig.TypeCovered,
-			}
 			sigs[key] = append(sigs[key], sig)
-			continue
+		} else {
+			rrsets[key] = append(rrsets[key], rr)
 		}
-		hdr := rr.Header()
-		key := rrsetKey{
-			name:   dns.CanonicalName(hdr.Name),
-			rrtype: hdr.Rrtype,
-		}
-		rrsets[key] = append(rrsets[key], rr)
 	}
 
 	return rrsets, sigs
