@@ -64,11 +64,19 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if err != nil {
 		return nil, err
 	}
-	// If a bootstrap address was provided, we need to use the IP for the connection but the
-	// hostname in the TLS handshake.
+	// Any name is accepted in the server certificate if there's no ServerName. The config
+	// could be shared with other clients, so make a copy.
+	var dtlsConfig dtls.Config
+	if opt.DTLSConfig != nil {
+		dtlsConfig = *opt.DTLSConfig
+	}
+	if dtlsConfig.ServerName == "" {
+		dtlsConfig.ServerName = host
+	}
+
+	// If a bootstrap address was provided, use the IP for the connection.
 	var ip net.IP
 	if opt.BootstrapAddr != "" {
-		opt.DTLSConfig.ServerName = host
 		ip = net.ParseIP(opt.BootstrapAddr)
 		if ip == nil {
 			return nil, fmt.Errorf("failed to parse bootstrap address '%s'", opt.BootstrapAddr)
@@ -100,7 +108,7 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	client := &dtlsDialer{
 		raddr:         addr,
 		laddr:         laddr,
-		dtlsConfig:    opt.DTLSConfig,
+		dtlsConfig:    &dtlsConfig,
 		netns:         opt.NetNS,
 		socketOptions: opt.SocketOptions,
 	}

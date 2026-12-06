@@ -1,6 +1,12 @@
 package rdns
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"math/big"
 	"net"
 	"testing"
 	"time"
@@ -191,4 +197,73 @@ func TestDTLSPSKNegotiatesForwardSecrecy(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, dtls.TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256, state.CipherSuiteID,
 		"a PSK connection between two RouteDNS peers should use the forward secret suite")
+}
+
+// The name in the server certificate has to match the endpoint address, or the
+// server name if there is one, with and without a bootstrap address.
+func TestDTLSClientServerName(t *testing.T) {
+	// Listener with a certificate for a name other than its address
+	ca, err := tls.LoadX509KeyPair("testdata/ca.crt", "testdata/ca.key")
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(ca.Certificate[0])
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	crt, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"server.test"},
+	}, caCert, &key.PublicKey, ca.PrivateKey)
+	require.NoError(t, err)
+
+	addr, err := getLnAddress()
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	serverConfig, err := DTLSServerConfig("", "testdata/server.crt", "testdata/server.key", false, nil)
+	require.NoError(t, err)
+	serverConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{crt}, PrivateKey: key}}
+	s := NewDTLSListener("test-dtls-server-name", addr, DTLSListenerOptions{DTLSConfig: serverConfig}, new(TestResolver))
+	go s.Start()
+	defer s.Stop()
+	time.Sleep(time.Second)
+
+	tests := map[string]struct {
+		host, bootstrap, serverName string
+		valid                       bool
+	}{
+		"bootstrap, matching address":     {"server.test", "127.0.0.1", "", true},
+		"bootstrap, other address":        {"other.test", "127.0.0.1", "", false},
+		"bootstrap, matching server name": {"other.test", "127.0.0.1", "server.test", true},
+		"bootstrap, other server name":    {"server.test", "127.0.0.1", "other.test", false},
+		"other address":                   {"127.0.0.1", "", "", false},
+		"matching server name":            {"127.0.0.1", "", "server.test", true},
+		"other server name":               {"127.0.0.1", "", "other.test", false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			config, err := DTLSClientConfig("testdata/ca.crt", "", "", nil)
+			require.NoError(t, err)
+			config.ServerName = test.serverName
+			c, err := NewDTLSClient("test-dtls-client", net.JoinHostPort(test.host, port), DTLSClientOptions{
+				BootstrapAddr: test.bootstrap,
+				DTLSConfig:    config,
+				QueryTimeout:  time.Second,
+			})
+			require.NoError(t, err)
+
+			// Could be shared, the name must not end up in other clients
+			require.Equal(t, test.serverName, config.ServerName)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err = c.Resolve(q, ClientInfo{})
+			if test.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 }
