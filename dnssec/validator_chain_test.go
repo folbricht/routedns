@@ -707,3 +707,149 @@ func TestBuildChainOfTrustRevokedKeyInRRset(t *testing.T) {
 	txtSig := signRRset(t, revoked, revokedPriv, now, []dns.RR{txt})
 	require.Error(t, v.validateRRset([]dns.RR{txt}, []*dns.RRSIG{txtSig}, nil))
 }
+
+// TestFindZoneBelowNonCut: not every label is a zone cut. Delegations, signed or
+// not, can be any number of labels below the zone they are in.
+func TestFindZoneBelowNonCut(t *testing.T) {
+	nsec3 := func(t *testing.T, env denialEnv) []dns.RR {
+		return signNSEC3Chain(t, env.childZSK, env.childZSKpriv, env.now, "child.",
+			[]string{"child.", "ent.child.", "host.ent.child.", "zone.host.ent.child."},
+			map[string][]uint16{
+				"child.":               {dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeDNSKEY},
+				"ent.child.":           {},
+				"host.ent.child.":      {dns.TypeA, dns.TypeRRSIG},
+				"zone.host.ent.child.": {dns.TypeNS},
+			})
+	}
+	// Returns the proofs for ent.child., host.ent.child. and zone.host.ent.child.
+	proofs := map[string]func(*testing.T, denialEnv) [3][]dns.RR{
+		"NSEC": func(t *testing.T, env denialEnv) [3][]dns.RR {
+			return [3][]dns.RR{
+				env.nsec(t, "child.", "host.ent.child.", dns.TypeNS, dns.TypeSOA),
+				env.nsec(t, "host.ent.child.", "zone.host.ent.child.", dns.TypeA),
+				env.nsec(t, "zone.host.ent.child.", "child.", dns.TypeNS),
+			}
+		},
+		"NSEC3": func(t *testing.T, env denialEnv) [3][]dns.RR {
+			return [3][]dns.RR{nsec3(t, env), nsec3(t, env), nsec3(t, env)}
+		},
+	}
+	for name, proof := range proofs {
+		t.Run(name, func(t *testing.T) {
+			setup := func(t *testing.T) denialEnv {
+				env := newSignedChildEnv(t)
+				p := proof(t, env)
+				env.authority[rrsetKey{"ent.child.", dns.TypeDS}] = p[0]
+				env.authority[rrsetKey{"host.ent.child.", dns.TypeDS}] = p[1]
+				env.authority[rrsetKey{"zone.host.ent.child.", dns.TypeDS}] = p[2]
+				return env
+			}
+			a := unsignedRR(t, "www.zone.host.ent.child. 300 IN A 192.0.2.1")
+			answer := response(a.Header().Name, dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil)
+
+			t.Run("unsigned zone", func(t *testing.T) {
+				env := setup(t)
+				require.ErrorIs(t, env.v.Validate(answer), ErrInsecureDelegation)
+			})
+
+			t.Run("signed zone", func(t *testing.T) {
+				env := setup(t)
+				key, priv := genKey(t, "zone.host.ent.child.", 257)
+				ds := key.ToDS(dns.SHA256)
+				env.answer[rrsetKey{"zone.host.ent.child.", dns.TypeDS}] = []dns.RR{ds, signRRset(t, env.childZSK, env.childZSKpriv, env.now, []dns.RR{ds})}
+				env.answer[rrsetKey{"zone.host.ent.child.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+
+				signed := []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}
+				require.NoError(t, env.v.Validate(response(a.Header().Name, dns.TypeA, dns.RcodeSuccess, signed, nil)))
+				require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+			})
+
+			t.Run("not a zone", func(t *testing.T) {
+				env := setup(t)
+				a := unsignedRR(t, "host.ent.child. 300 IN A 192.0.2.66")
+				require.ErrorIs(t, env.v.Validate(response("host.ent.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil)), ErrNoSignature)
+
+				// With keys that aren't in the chain of trust
+				key, priv := genKey(t, "host.ent.child.", 257)
+				env.answer[rrsetKey{"host.ent.child.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+				forged := []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}
+				require.ErrorIs(t, env.v.Validate(response("host.ent.child.", dns.TypeA, dns.RcodeSuccess, forged, nil)), ErrNoKey)
+			})
+
+			t.Run("no proof", func(t *testing.T) {
+				env := setup(t)
+				delete(env.authority, rrsetKey{"ent.child.", dns.TypeDS})
+				require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+			})
+		})
+	}
+}
+
+// TestFindZoneRejectsForgedDelegation: it must not be possible to make a signed
+// zone, or the names in it, appear unsigned or signed with other keys.
+func TestFindZoneRejectsForgedDelegation(t *testing.T) {
+	a := unsignedRR(t, "www.sub.child. 300 IN A 192.0.2.66")
+	answer := response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil)
+
+	// Covers everything but the existing names, which includes those in sub.child.
+	optOut := func(env denialEnv) []dns.RR {
+		ns := signNSEC3Chain(t, env.childZSK, env.childZSKpriv, env.now, "child.",
+			[]string{"child.", "sub.child."},
+			map[string][]uint16{
+				"child.":     {dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeDNSKEY},
+				"sub.child.": {dns.TypeNS, dns.TypeDS, dns.TypeRRSIG},
+			})
+		for i := 0; i < len(ns); i += 2 {
+			ns[i].(*dns.NSEC3).Flags = 1
+			ns[i+1] = signRRset(t, env.childZSK, env.childZSKpriv, env.now, ns[i:i+1])
+		}
+		return ns
+	}
+
+	t.Run("opt-out for a name in the zone", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		env.authority[rrsetKey{"www.sub.child.", dns.TypeDS}] = optOut(env)
+		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+	})
+
+	t.Run("without the DS", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		delete(env.answer, rrsetKey{"sub.child.", dns.TypeDS})
+		env.authority[rrsetKey{"sub.child.", dns.TypeDS}] = optOut(env)
+		env.authority[rrsetKey{"www.sub.child.", dns.TypeDS}] = optOut(env)
+		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+	})
+
+	t.Run("without the DS, NSEC", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		delete(env.answer, rrsetKey{"sub.child.", dns.TypeDS})
+		env.authority[rrsetKey{"sub.child.", dns.TypeDS}] = env.nsec(t, "sub.child.", "t.child.", dns.TypeNS, dns.TypeDS)
+		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+	})
+
+	t.Run("wildcard NSEC", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		delete(env.answer, rrsetKey{"sub.child.", dns.TypeDS})
+		env.authority[rrsetKey{"sub.child.", dns.TypeDS}] = rename(env.nsec(t, "*.child.", "t.child.", dns.TypeNS), "sub.child.")
+		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+	})
+
+	t.Run("NSEC for other names", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		delete(env.answer, rrsetKey{"sub.child.", dns.TypeDS})
+		env.authority[rrsetKey{"sub.child.", dns.TypeDS}] = env.nsec(t, "a.child.", "b.child.", dns.TypeA)
+		env.authority[rrsetKey{"www.sub.child.", dns.TypeDS}] = optOut(env)
+		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
+	})
+
+	t.Run("DS not signed by the parent", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		key, priv := genKey(t, "sub.child.", 257)
+		fakeParent, fakeParentPriv := genKey(t, "child.", 256)
+		ds := key.ToDS(dns.SHA256)
+		env.answer[rrsetKey{"sub.child.", dns.TypeDS}] = []dns.RR{ds, signRRset(t, fakeParent, fakeParentPriv, env.now, []dns.RR{ds})}
+		env.answer[rrsetKey{"sub.child.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+		forged := []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}
+		require.ErrorIs(t, env.v.Validate(response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, forged, nil)), ErrSignatureInvalid)
+	})
+}

@@ -186,54 +186,11 @@ func (v *Validator) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs []*dn
 	return fmt.Errorf("%w: %s/%s", ErrNoSignature, key.name, dns.TypeToString[key.rrtype])
 }
 
-// checkInsecureDelegation walks the delegation chain from the root toward
-// name, returning ErrInsecureDelegation at the first cut where the parent
-// authentically proves (via signed NSEC/NSEC3) that no DS record exists.
-// An empty DS response without such proof is bogus, not insecure
-// (RFC 4035 §5.2, RFC 6840 §5.2).
+// checkInsecureDelegation returns ErrInsecureDelegation if name is in a provably
+// unsigned zone.
 func (v *Validator) checkInsecureDelegation(name string) error {
-	name = dns.CanonicalName(name)
-	if name == "." {
-		return nil
-	}
-	labels := dns.SplitDomainName(name)
-	for i := len(labels) - 1; i >= 0; i-- {
-		zone := dns.Fqdn(strings.Join(labels[i:], "."))
-		insecure, err := v.proveNoDS(zone)
-		if err != nil {
-			return err
-		}
-		if insecure {
-			return fmt.Errorf("%w: %s", ErrInsecureDelegation, zone)
-		}
-	}
-	return nil
-}
-
-// proveNoDS returns true when zone has no DS RRset and that absence is
-// authenticated by the parent zone's signed NSEC/NSEC3. It returns false when
-// DS records are present, and an error when the absence cannot be
-// authenticated.
-func (v *Validator) proveNoDS(zone string) (bool, error) {
-	ds, _, resp, err := v.lookupDS(zone)
-	if err != nil {
-		return false, err
-	}
-	if len(ds) > 0 {
-		return false, nil
-	}
-	parent := parentZone(zone)
-	parentKeys, err := v.buildChainOfTrust(parent)
-	if err != nil {
-		if errors.Is(err, ErrInsecureDelegation) {
-			return true, nil
-		}
-		return false, err
-	}
-	if err := verifyDSDenial(resp, zone, parentKeys, v.now()); err != nil {
-		return false, err
-	}
-	return true, nil
+	_, _, err := v.findZone(name)
+	return err
 }
 
 // validateRRset validates a set of RRs against the provided RRSIGs by building
@@ -275,14 +232,84 @@ func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR
 	return lastErr
 }
 
-// buildChainOfTrust recursively builds a DNSSEC chain of trust from
-// the root trust anchor down to the specified zone. It returns the
-// validated DNSKEY RRset of the zone. RFC 4035 §5.2 forbids using the SEP
-// flag during validation, so any key in the set may sign any RRset in the
-// zone, which is what lets a single combined signing key (CSK) work.
+// buildChainOfTrust builds a DNSSEC chain of trust from the root trust anchor
+// down to the specified zone. It returns the validated DNSKEY RRset of the zone.
 func (v *Validator) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
-	zone = dns.CanonicalName(zone)
+	found, keys, err := v.findZone(zone)
+	if err != nil {
+		return nil, err
+	}
+	if found != dns.CanonicalName(zone) {
+		return nil, fmt.Errorf("%w: %s is not a zone", ErrNoKey, zone)
+	}
+	return keys, nil
+}
 
+// findZone follows the chain of trust from the root toward name. It returns the
+// zone that name is in and its validated DNSKEY RRset, or ErrInsecureDelegation
+// at the first cut where the parent authentically proves (via signed NSEC/NSEC3)
+// that no DS record exists. An empty DS response without such proof is bogus,
+// not insecure (RFC 4035 §5.2, RFC 6840 §5.2).
+func (v *Validator) findZone(name string) (zone string, keys []*dns.DNSKEY, err error) {
+	name = dns.CanonicalName(name)
+
+	// Start at the closest zone with cached keys
+	n := dns.CountLabel(name)
+	for ; n > 0; n-- {
+		if keys = v.ks.getDNSKEY(lastNLabels(name, n)); keys != nil {
+			break
+		}
+	}
+	zone = lastNLabels(name, n)
+	if zone == "." {
+		anchors := v.ks.getDS(".")
+		if len(anchors) == 0 {
+			return "", nil, ErrNoTrustAnchor
+		}
+		if keys, err = v.zoneKeys(".", anchors); err != nil {
+			return "", nil, err
+		}
+	}
+
+	for n++; n <= dns.CountLabel(name); n++ {
+		child := lastNLabels(name, n)
+		ds, sigs, resp, err := v.lookupDS(child)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to lookup DS for %s: %w", child, err)
+		}
+		if len(ds) == 0 {
+			insecure, err := verifyDSDenial(resp, child, keys, v.now())
+			if err != nil {
+				return "", nil, err
+			}
+			if insecure {
+				return "", nil, fmt.Errorf("%w: %s", ErrInsecureDelegation, child)
+			}
+			continue // Not a zone cut
+		}
+		if len(sigs) == 0 {
+			return "", nil, fmt.Errorf("%w: DS for %s", ErrNoSignature, child)
+		}
+		dsRRset := make([]dns.RR, len(ds))
+		for i, d := range ds {
+			dsRRset[i] = d
+		}
+		if !verifyAnyRRSIG(sigs, keys, dsRRset, v.now()) {
+			return "", nil, fmt.Errorf("%w: DS RRSIG for %s", ErrSignatureInvalid, child)
+		}
+		zone = child
+		if keys, err = v.zoneKeys(zone, ds); err != nil {
+			return "", nil, err
+		}
+	}
+	return zone, keys, nil
+}
+
+// zoneKeys returns the DNSKEY RRset of a zone, validated with its authenticated
+// DS records. RFC 4035 §5.2 forbids using the SEP flag during validation, so any
+// key in the set may sign any RRset in the zone, which is what lets a single
+// combined signing key (CSK) work.
+func (v *Validator) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
 	// Check cache first
 	if keys := v.ks.getDNSKEY(zone); keys != nil {
 		return keys, nil
@@ -307,60 +334,10 @@ func (v *Validator) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
 		return nil, fmt.Errorf("%w: no DNSKEY for %s", ErrNoKey, zone)
 	}
 
-	// Obtain authenticated DS records for this zone — from the configured
-	// trust anchor for the root, or by recursing into the parent otherwise.
-	var dsRecords []*dns.DS
-	if zone == "." {
-		dsRecords = v.ks.getDS(".")
-		if len(dsRecords) == 0 {
-			return nil, ErrNoTrustAnchor
-		}
-	} else {
-		var (
-			dsSigs []*dns.RRSIG
-			dsResp *dns.Msg
-		)
-		dsRecords, dsSigs, dsResp, err = v.lookupDS(zone)
-		if err != nil {
-			return nil, fmt.Errorf("failed to lookup DS for %s: %w", zone, err)
-		}
-
-		parent := parentZone(zone)
-		parentKeys, err := v.buildChainOfTrust(parent)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build chain of trust for parent %s: %w", parent, err)
-		}
-
-		if len(dsRecords) == 0 {
-			if err := verifyDSDenial(dsResp, zone, parentKeys, v.now()); err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: %s", ErrInsecureDelegation, zone)
-		}
-		if len(dsSigs) == 0 {
-			return nil, fmt.Errorf("%w: DS for %s", ErrNoSignature, zone)
-		}
-
-		dsRRset := make([]dns.RR, len(dsRecords))
-		for i, d := range dsRecords {
-			dsRRset[i] = d
-		}
-		var verified bool
-		for _, dsSig := range dsSigs {
-			if err := verifyRRSIG(dsSig, parentKeys, dsRRset, v.now()); err == nil {
-				verified = true
-				break
-			}
-		}
-		if !verified {
-			return nil, fmt.Errorf("%w: DS RRSIG for %s", ErrSignatureInvalid, zone)
-		}
-	}
-
 	// RFC 4035 §5.2: the DNSKEY RRset must be signed by a key that itself
 	// chains to an authenticated DS. Restrict candidate signing keys to
 	// those matching a DS before accepting the self-signature.
-	trustedKeys := filterKeysByDS(keys, dsRecords)
+	trustedKeys := filterKeysByDS(keys, ds)
 	if len(trustedKeys) == 0 {
 		return nil, fmt.Errorf("no DNSKEY matches DS for %s: %w", zone, ErrDSMismatch)
 	}
@@ -443,20 +420,6 @@ func (v *Validator) lookupDS(name string) ([]*dns.DS, []*dns.RRSIG, *dns.Msg, er
 		}
 	}
 	return ds, sigs, a, nil
-}
-
-// parentZone returns the parent zone of the given zone name.
-// "example.com." → "com.", "com." → "."
-func parentZone(name string) string {
-	name = dns.CanonicalName(name)
-	if name == "." {
-		return "."
-	}
-	_, parent, found := strings.Cut(name, ".")
-	if !found || parent == "" {
-		return "."
-	}
-	return parent
 }
 
 // findKeysByTag returns DNSKEY records matching the given key tag and algorithm.

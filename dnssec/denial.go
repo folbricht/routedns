@@ -17,8 +17,10 @@ var ErrBogusDenial = errors.New("dnssec: unauthenticated denial of DS")
 
 // verifyDSDenial checks that resp's authority section carries NSEC or NSEC3
 // records, signed by one of the supplied parent-zone keys, that prove no DS
-// RRset exists at name. RFC 4035 §5.2 / RFC 5155 §8.
-func verifyDSDenial(resp *dns.Msg, name string, parentKeys []*dns.DNSKEY, now time.Time) error {
+// RRset exists at name. RFC 4035 §5.2 / RFC 5155 §8. It returns true if name is
+// an insecure delegation and false if it is not a delegation, but a name in the
+// parent zone.
+func verifyDSDenial(resp *dns.Msg, name string, parentKeys []*dns.DNSKEY, now time.Time) (insecure bool, err error) {
 	name = dns.CanonicalName(name)
 	rrsets, sigs := groupRRsByTypeAndName(resp.Ns)
 
@@ -33,16 +35,22 @@ func verifyDSDenial(resp *dns.Msg, name string, parentKeys []*dns.DNSKEY, now ti
 			switch r := rr.(type) {
 			case *dns.NSEC:
 				if nsecDeniesDS(r, name) {
-					return nil
+					return true, nil
+				}
+				if nsecDeniesDelegation(r, name) {
+					return false, nil
 				}
 			case *dns.NSEC3:
 				if nsec3DeniesDS(r, name) {
-					return nil
+					return true, nil
+				}
+				if r.Match(name) && bitmapProvesNoDelegation(r.TypeBitMap) {
+					return false, nil
 				}
 			}
 		}
 	}
-	return fmt.Errorf("%w for %s", ErrBogusDenial, name)
+	return false, fmt.Errorf("%w for %s", ErrBogusDenial, name)
 }
 
 // nsecDeniesDS reports whether the NSEC record proves an insecure delegation
@@ -53,6 +61,16 @@ func nsecDeniesDS(r *dns.NSEC, name string) bool {
 		return false
 	}
 	return bitmapProvesInsecureDelegation(r.TypeBitMap)
+}
+
+// nsecDeniesDelegation reports whether the NSEC record proves that name exists
+// without being a delegation. It either has no NS, or is an empty non-terminal,
+// with no records at all but names below it.
+func nsecDeniesDelegation(r *dns.NSEC, name string) bool {
+	if dns.CanonicalName(r.Hdr.Name) == name {
+		return bitmapProvesNoDelegation(r.TypeBitMap)
+	}
+	return nsecCovers(r, name) && dns.IsSubDomain(name, dns.CanonicalName(r.NextDomain))
 }
 
 // nsec3DeniesDS reports whether the NSEC3 record proves an insecure
@@ -73,4 +91,10 @@ func bitmapProvesInsecureDelegation(bitmap []uint16) bool {
 	return slices.Contains(bitmap, dns.TypeNS) &&
 		!slices.Contains(bitmap, dns.TypeDS) &&
 		!slices.Contains(bitmap, dns.TypeSOA)
+}
+
+// bitmapProvesNoDelegation reports whether the type bitmap of a name in the
+// parent zone indicates that there is no zone cut.
+func bitmapProvesNoDelegation(bitmap []uint16) bool {
+	return !slices.Contains(bitmap, dns.TypeNS) && !slices.Contains(bitmap, dns.TypeDS)
 }

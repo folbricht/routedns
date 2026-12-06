@@ -22,6 +22,9 @@ type denialEnv struct {
 	childZSKpriv crypto.Signer
 	subZSK       *dns.DNSKEY
 	subZSKpriv   crypto.Signer
+
+	// Records the resolver responds with
+	answer, authority map[rrsetKey][]dns.RR
 }
 
 // newSignedChildEnv builds a validator anchored at a generated root key, with
@@ -53,30 +56,22 @@ func newSignedChildEnv(t *testing.T) denialEnv {
 	unsignedNSEC, unsignedNSECSig := signNSEC(t, rootZSK, rootZSKpriv, now,
 		"unsigned.", "v.", []uint16{dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC})
 
+	answer := map[rrsetKey][]dns.RR{
+		{".", dns.TypeDNSKEY}:          {rootZSK, rootKSK, rootDNSKEYSig},
+		{"child.", dns.TypeDNSKEY}:     {childZSK, childKSK, childDNSKEYSig},
+		{"child.", dns.TypeDS}:         {childDS, childDSSig},
+		{"sub.child.", dns.TypeDNSKEY}: {subZSK, subKSK, subDNSKEYSig},
+		{"sub.child.", dns.TypeDS}:     {subDS, subDSSig},
+	}
+	authority := map[rrsetKey][]dns.RR{
+		{"unsigned.", dns.TypeDS}: {unsignedNSEC, unsignedNSECSig},
+	}
 	resolver := func(q *dns.Msg) (*dns.Msg, error) {
 		a := new(dns.Msg)
 		a.SetReply(q)
-		name := dns.CanonicalName(q.Question[0].Name)
-		switch q.Question[0].Qtype {
-		case dns.TypeDNSKEY:
-			switch name {
-			case ".":
-				a.Answer = []dns.RR{rootZSK, rootKSK, rootDNSKEYSig}
-			case "child.":
-				a.Answer = []dns.RR{childZSK, childKSK, childDNSKEYSig}
-			case "sub.child.":
-				a.Answer = []dns.RR{subZSK, subKSK, subDNSKEYSig}
-			}
-		case dns.TypeDS:
-			switch name {
-			case "child.":
-				a.Answer = []dns.RR{childDS, childDSSig}
-			case "sub.child.":
-				a.Answer = []dns.RR{subDS, subDSSig}
-			case "unsigned.":
-				a.Ns = []dns.RR{unsignedNSEC, unsignedNSECSig}
-			}
-		}
+		key := rrsetKey{dns.CanonicalName(q.Question[0].Name), q.Question[0].Qtype}
+		a.Answer = answer[key]
+		a.Ns = authority[key]
 		return a, nil
 	}
 
@@ -89,6 +84,7 @@ func newSignedChildEnv(t *testing.T) denialEnv {
 		rootZSK: rootZSK, rootZSKpriv: rootZSKpriv,
 		childZSK: childZSK, childZSKpriv: childZSKpriv,
 		subZSK: subZSK, subZSKpriv: subZSKpriv,
+		answer: answer, authority: authority,
 	}
 }
 
