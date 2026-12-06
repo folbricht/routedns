@@ -31,7 +31,7 @@ type AdminListener struct {
 	addr string
 	opt  AdminListenerOptions
 
-	mux *http.ServeMux
+	handler http.Handler
 }
 
 var _ Listener = &AdminListener{}
@@ -57,15 +57,16 @@ func NewAdminListener(id, addr string, opt AdminListenerOptions) (*AdminListener
 		return nil, fmt.Errorf("unknown protocol: '%s'", opt.Transport)
 	}
 
-	l := &AdminListener{
-		id:   id,
-		addr: addr,
-		opt:  opt,
-		mux:  http.NewServeMux(),
-	}
 	// Serve metrics.
-	l.mux.Handle("/routedns/vars", expvar.Handler())
-	return l, nil
+	mux := http.NewServeMux()
+	mux.Handle("/routedns/vars", expvar.Handler())
+
+	return &AdminListener{
+		id:      id,
+		addr:    addr,
+		opt:     opt,
+		handler: allowedNetHandler(opt.AllowedNet, mux),
+	}, nil
 }
 
 // Start the admin server.
@@ -85,7 +86,7 @@ func (s *AdminListener) startTCP() error {
 	httpServer := &http.Server{
 		Addr:         s.addr,
 		TLSConfig:    s.opt.TLSConfig,
-		Handler:      s.mux,
+		Handler:      s.handler,
 		ReadTimeout:  adminServerTimeout,
 		WriteTimeout: adminServerTimeout,
 	}
@@ -120,7 +121,7 @@ func (s *AdminListener) startQUIC() error {
 	}
 	quicServer := &http3.Server{
 		TLSConfig:  s.opt.TLSConfig,
-		Handler:    s.mux,
+		Handler:    s.handler,
 		QUICConfig: &quic.Config{},
 	}
 	s.mu.Lock()

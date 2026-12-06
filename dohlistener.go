@@ -63,7 +63,7 @@ type DoHListenerOptions struct {
 	// Disable TLS on the server (insecure, for testing purposes only).
 	NoTLS bool
 	// Custom request handler used with the Oblivious listener
-	customMux *http.ServeMux
+	customMux http.Handler
 }
 
 type dohListenerMetrics struct {
