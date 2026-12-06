@@ -57,6 +57,8 @@ Example config files: [rate-limiter.toml](../cmd/routedns/example-config/rate-li
 
 Validates DNSSEC signatures on responses from upstream resolvers. The validator builds a chain of trust from configured root trust anchors down through DS and DNSKEY records to verify RRSIG signatures on the response. If validation fails, a SERVFAIL is returned to the client. Unsigned zones (insecure delegations) pass through without error. Only NOERROR and NXDOMAIN responses are validated.
 
+Responses with signatures can be too large for plain DNS over UDP, and truncated ones fail validation. When using such an upstream resolver, [retry truncated responses](caching.md#retrying-truncated-responses) over TCP.
+
 By default, the validator uses the built-in IANA root trust anchors (KSK-2017 and KSK-2024). Custom trust anchors can be provided to override the defaults, or the validator can fetch them from a URL at startup.
 
 ### Configuration
@@ -69,7 +71,7 @@ Options:
 - `dnssec-log-only` - If `true`, validation failures are logged but responses are still returned to clients. Useful for monitoring before enforcing. Default: `false`.
 - `dnssec-trust-anchor-url` - Optional URL to fetch trust anchors from at startup. The URL should serve XML in IANA root-anchors.xml format. Expired entries (past their `validUntil` date) are automatically filtered out. If the fetch fails, falls back to built-in defaults. Ignored if `dnssec-trust-anchors` is set.
 - `dnssec-trust-anchors` - Optional array of trust anchors. If not provided, the built-in IANA root KSK-2017 and KSK-2024 are used. Each entry has the following fields:
-  - `owner` - Owner name of the trust anchor (e.g. `"."`).
+  - `owner` - Owner name of the trust anchor (e.g. `"."`). An anchor for another zone is used for the names in and below that zone. Names that aren't below any anchor fail validation.
   - `key-tag` - Key tag of the DNSKEY.
   - `algorithm` - DNSSEC algorithm number.
   - `digest-type` - Digest type number.

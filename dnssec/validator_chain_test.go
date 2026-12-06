@@ -699,13 +699,13 @@ func TestBuildChainOfTrustRevokedKeyInRRset(t *testing.T) {
 	rootAnchor := rootKSK.ToDS(dns.SHA256)
 	v.SetAnchor(".", rootAnchor.KeyTag, rootAnchor.Algorithm, rootAnchor.DigestType, rootAnchor.Digest)
 
-	keys, err := v.buildChainOfTrust(".")
+	keys, err := v.newValidation(nil).buildChainOfTrust(".")
 	require.NoError(t, err)
 	require.ElementsMatch(t, []*dns.DNSKEY{rootZSK, rootKSK}, keys)
 
 	txt, _ := dns.NewRR(". 300 IN TXT \"forged\"")
 	txtSig := signRRset(t, revoked, revokedPriv, now, []dns.RR{txt})
-	require.Error(t, v.validateRRset([]dns.RR{txt}, []*dns.RRSIG{txtSig}, nil))
+	require.Error(t, v.newValidation(nil).validateRRset([]dns.RR{txt}, []*dns.RRSIG{txtSig}))
 }
 
 // TestFindZoneBelowNonCut: not every label is a zone cut. Delegations, signed or
@@ -842,6 +842,37 @@ func TestFindZoneRejectsForgedDelegation(t *testing.T) {
 		require.ErrorIs(t, env.v.Validate(answer), ErrBogusDenial)
 	})
 
+	t.Run("DS of another zone", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		key, priv := genKey(t, "sub.child.", 257)
+		ds := key.ToDS(dns.SHA256) // The digest includes the name
+		ds.Hdr.Name = "evil.child."
+		env.answer[rrsetKey{"sub.child.", dns.TypeDS}] = []dns.RR{ds, signRRset(t, env.childZSK, env.childZSKpriv, env.now, []dns.RR{ds})}
+		env.answer[rrsetKey{"sub.child.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+		forged := []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}
+		require.ErrorIs(t, env.v.Validate(response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, forged, nil)), ErrBogusDenial)
+	})
+
+	t.Run("other DNSKEY", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		key, priv := genKey(t, "sub.child.", 257)
+		forged := response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}, nil)
+
+		env.answer[rrsetKey{"sub.child.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+		require.ErrorIs(t, env.v.Validate(forged), ErrDSMismatch)
+	})
+
+	t.Run("additional DNSKEY", func(t *testing.T) {
+		env := newSignedChildEnv(t)
+		key, priv := genKey(t, "sub.child.", 257)
+		forged := response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}, nil)
+
+		dnskey := rrsetKey{"sub.child.", dns.TypeDNSKEY}
+		rrset := []dns.RR{env.answer[dnskey][0], env.answer[dnskey][1], key}
+		env.answer[dnskey] = append(env.answer[dnskey], key, signRRset(t, key, priv, env.now, rrset))
+		require.ErrorIs(t, env.v.Validate(forged), ErrSignatureInvalid)
+	})
+
 	t.Run("DS not signed by the parent", func(t *testing.T) {
 		env := newSignedChildEnv(t)
 		key, priv := genKey(t, "sub.child.", 257)
@@ -852,4 +883,54 @@ func TestFindZoneRejectsForgedDelegation(t *testing.T) {
 		forged := []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}
 		require.ErrorIs(t, env.v.Validate(response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, forged, nil)), ErrSignatureInvalid)
 	})
+}
+
+// TestFindZoneUnsupportedAlgorithm: zones are treated as unsigned if none of the
+// algorithms they're signed with are supported (RFC 4035 §5.2).
+func TestFindZoneUnsupportedAlgorithm(t *testing.T) {
+	env := newSignedChildEnv(t)
+	a := unsignedRR(t, "www.sub.child. 300 IN A 192.0.2.1")
+	answer := response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil)
+
+	supported := env.answer[rrsetKey{"sub.child.", dns.TypeDS}][0].(*dns.DS)
+	algorithm, digest := *supported, *supported
+	algorithm.Algorithm = dns.ED448
+	digest.DigestType = dns.GOST94
+
+	test := func(rrset ...dns.RR) error {
+		env.v.ks = newKeystore(env.v.now)
+		env.answer[rrsetKey{"sub.child.", dns.TypeDS}] = append(rrset, signRRset(t, env.childZSK, env.childZSKpriv, env.now, rrset))
+		return env.v.Validate(answer)
+	}
+	require.ErrorIs(t, test(&algorithm), ErrInsecureDelegation)
+	require.ErrorIs(t, test(&digest), ErrInsecureDelegation)
+
+	// One is enough to require a signature
+	err := test(&algorithm, supported)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrInsecureDelegation)
+}
+
+// TestFindZoneTrustAnchor: an anchor below the root is used instead of the chain
+// of trust from the root.
+func TestFindZoneTrustAnchor(t *testing.T) {
+	env := newSignedChildEnv(t)
+	key, priv := genKey(t, "unsigned.", 257)
+	env.answer[rrsetKey{"unsigned.", dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+	a := unsignedRR(t, "unsigned. 300 IN A 192.0.2.1")
+	unsigned := response("unsigned.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil)
+	signed := response("unsigned.", dns.TypeA, dns.RcodeSuccess, []dns.RR{a, signRRset(t, key, priv, env.now, []dns.RR{a})}, nil)
+
+	require.ErrorIs(t, env.v.Validate(unsigned), ErrInsecureDelegation)
+
+	ds := key.ToDS(dns.SHA256)
+	env.v.SetAnchor("Unsigned", ds.KeyTag, ds.Algorithm, ds.DigestType, ds.Digest)
+	require.NoError(t, env.v.Validate(signed))
+	require.ErrorIs(t, env.v.Validate(unsigned), ErrNoSignature)
+
+	// No anchor for the name
+	delete(env.v.anchors, ".")
+	env.v.ks = newKeystore(env.v.now)
+	require.NoError(t, env.v.Validate(signed))
+	require.ErrorIs(t, env.v.Validate(response("child.", dns.TypeA, dns.RcodeSuccess, env.signed(t, "child. 300 IN A 192.0.2.1"), nil)), ErrNoTrustAnchor)
 }

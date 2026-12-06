@@ -12,20 +12,28 @@ import (
 // validateDenial authenticates a negative response (NXDOMAIN or NODATA). It
 // verifies that the authority section carries signed NSEC/NSEC3 records that
 // chain to the trust anchor and that actually prove the absence of qname/qtype,
-// which is the question or, if that is an alias, what it leads to. It returns nil when the denial is proven, ErrInsecureDelegation
-// when the queried name falls under a provably unsigned zone (so the unsigned
+// which is the question or, if that is an alias, what it leads to. It returns nil
+// when the denial is proven, ErrInsecureDelegation when the queried name falls
+// under a provably unsigned zone, or could do so because of opt-out (so the
 // answer may be passed through), and an error otherwise (bogus).
 //
-// Without this, an attacker could forge an NXDOMAIN/NODATA to suppress a record (e.g. a DANE/CAA downgrade) and have it
-// accepted as authentic.
-func (v *Validator) validateDenial(answer *dns.Msg, qname string, qtype uint16) error {
-	for _, records := range v.collectVerifiedDenialRecords(answer.Ns, qname, qtype) {
-		if nsecProvesDenial(records.nsecs, qname, qtype, answer.Rcode) {
+// Without this, an attacker could forge an NXDOMAIN/NODATA to suppress a record
+// (e.g. a DANE/CAA downgrade) and have it accepted as authentic.
+func (v *validation) validateDenial(qname string, qtype uint16, rcode int) error {
+	var insecure error
+	for zone, records := range v.denialRecords(qname, qtype) {
+		if nsecProvesDenial(records.nsecs, qname, qtype, rcode) {
 			return nil
 		}
-		if nsec3ProvesDenial(records.nsec3s, qname, qtype, answer.Rcode) {
-			return nil
+		if proven, optOut := v.nsec3ProvesDenial(records.nsec3s, qname, qtype, rcode); proven {
+			if !optOut {
+				return nil
+			}
+			insecure = fmt.Errorf("%w: opt-out in %s", ErrInsecureDelegation, zone)
 		}
+	}
+	if insecure != nil {
+		return insecure
 	}
 
 	// No authenticated proof of denial. Determine whether the name is in a
@@ -44,33 +52,28 @@ type denialRecords struct {
 	nsec3s []*dns.NSEC3
 }
 
-// collectVerifiedDenialRecords returns the NSEC and NSEC3 records from the
-// authority section whose covering RRSIG is signed by a zone at or above qname
-// and chains to the trust anchor. Unsigned or unauthenticated records are
-// discarded so a forged proof cannot be used, and so are those that can't be
-// used to deny qname/qtype. The records are grouped by the zone that signed
-// them since a proof can't combine records from different zones. For example,
-// the NSEC3 records of a parent cover the hashes of names that exist in a child.
-func (v *Validator) collectVerifiedDenialRecords(ns []dns.RR, qname string, qtype uint16) map[string]denialRecords {
+// denialRecords returns the NSEC and NSEC3 records from the authority section
+// that are signed by a zone at or above qname, since others prove nothing about
+// it. Unauthenticated records are discarded so a forged proof cannot be used, and
+// so are those that can't be used to deny qname/qtype. The records are grouped by
+// the zone that signed them since a proof can't combine records from different
+// zones. For example, the NSEC3 records of a parent cover the hashes of names that
+// exist in a child.
+func (v *validation) denialRecords(qname string, qtype uint16) map[string]denialRecords {
 	zones := make(map[string]denialRecords)
-	rrsets, sigs := groupRRsByTypeAndName(ns)
-	for key, rrset := range rrsets {
-		if key.rrtype != dns.TypeNSEC && key.rrtype != dns.TypeNSEC3 {
-			continue
-		}
-		zone, ok := v.rrsetSignedFromAncestor(rrset, sigs[key], qname)
-		if !ok {
+	for key, zone := range v.nsSigners() {
+		if !dns.IsSubDomain(zone, qname) {
 			continue
 		}
 		records := zones[zone]
-		for _, rr := range rrset {
+		for _, rr := range v.nsRRsets[key] {
 			switch r := rr.(type) {
 			case *dns.NSEC:
 				if nsecCanDeny(r, qname, qtype) {
 					records.nsecs = append(records.nsecs, r)
 				}
 			case *dns.NSEC3:
-				if nsec3CanDeny(r, qname, qtype) {
+				if nsec3IsUsable(r, zone) && v.nsec3CanDeny(r, qname, qtype) {
 					records.nsec3s = append(records.nsec3s, r)
 				}
 			}
@@ -89,9 +92,9 @@ func nsecCanDeny(n *dns.NSEC, qname string, qtype uint16) bool {
 
 // nsec3CanDeny is the equivalent of nsecCanDeny for NSEC3. The owner name is
 // hashed, so find out if it is qname or one of its ancestors by trying them.
-func nsec3CanDeny(r *dns.NSEC3, qname string, qtype uint16) bool {
+func (v *validation) nsec3CanDeny(r *dns.NSEC3, qname string, qtype uint16) bool {
 	for n := dns.CountLabel(qname); n >= 0; n-- {
-		if owner := lastNLabels(qname, n); r.Match(owner) {
+		if owner := lastNLabels(qname, n); v.nsec3Matches(r, owner) {
 			return bitmapCanDeny(r.TypeBitMap, owner, qname, qtype)
 		}
 	}
@@ -116,6 +119,17 @@ func bitmapCanDeny(bitmap []uint16, owner, qname string, qtype uint16) bool {
 	return !delegation
 }
 
+// bitmapHasType reports whether a name with the given NSEC/NSEC3 type bitmap has
+// records to answer a query for qtype with.
+func bitmapHasType(bitmap []uint16, qtype uint16) bool {
+	if qtype == dns.TypeANY {
+		return slices.ContainsFunc(bitmap, func(t uint16) bool {
+			return t != dns.TypeRRSIG && t != dns.TypeNSEC && t != dns.TypeNXNAME
+		})
+	}
+	return slices.Contains(bitmap, qtype) || slices.Contains(bitmap, dns.TypeCNAME)
+}
+
 // isWildcardExpansion reports whether the RRset covered by sig was expanded from
 // a wildcard, i.e. its owner has more labels than the name that was signed
 // (RFC 4035 §5.3.4). NSEC and NSEC3 records are never expanded, the one of a
@@ -128,43 +142,28 @@ func isWildcardExpansion(sig *dns.RRSIG) bool {
 	return int(sig.Labels) < labels
 }
 
-// wildcardApplies reports whether the authority section ns proves that there is
-// no closer match for the owner name of sig than the wildcard it was expanded
-// from. RFC 4035 §5.3.4, RFC 5155 §8.8.
-func (v *Validator) wildcardApplies(sig *dns.RRSIG, ns []dns.RR) bool {
+// validateWildcard checks that the authority section proves that there is no
+// closer match for the owner name of sig than the wildcard it was expanded from.
+// RFC 4035 §5.3.4, RFC 5155 §8.8.
+func (v *validation) validateWildcard(sig *dns.RRSIG) error {
 	owner := dns.CanonicalName(sig.Hdr.Name)
 	ce := lastNLabels(owner, int(sig.Labels))
 	nextCloser := lastNLabels(owner, int(sig.Labels)+1)
 
-	records := v.collectVerifiedDenialRecords(ns, owner, sig.TypeCovered)[dns.CanonicalName(sig.SignerName)]
+	records := v.denialRecords(owner, sig.TypeCovered)[dns.CanonicalName(sig.SignerName)]
 	for _, n := range records.nsecs {
 		if nsecCovers(n, owner) && nsecClosestEncloser(owner, n) == ce {
-			return true
+			return nil
 		}
 	}
-	return nsec3CoverAny(records.nsec3s, nextCloser)
-}
-
-// rrsetSignedFromAncestor returns the signer of the first of the supplied RRSIGs
-// that authenticates rrset under a signer at or above qname that chains to the
-// trust anchor. An NSEC/NSEC3 from an unrelated zone proves nothing about qname, so
-// the signer-bailiwick check is applied per signature; trying every RRSIG
-// tolerates a key rollover where the set carries more than one.
-func (v *Validator) rrsetSignedFromAncestor(rrset []dns.RR, sigs []*dns.RRSIG, qname string) (string, bool) {
-	for _, sig := range sigs {
-		signer := dns.CanonicalName(sig.SignerName)
-		if !dns.IsSubDomain(signer, qname) || isWildcardExpansion(sig) {
-			continue
-		}
-		keys, err := v.buildChainOfTrust(signer)
-		if err != nil {
-			continue
-		}
-		if verifyRRSIG(sig, keys, rrset, v.now()) == nil {
-			return signer, true
-		}
+	cover := v.nsec3Covering(records.nsec3s, nextCloser)
+	if cover == nil {
+		return fmt.Errorf("%w: wildcard expansion to %s", ErrDenialOfExistence, owner)
 	}
-	return "", false
+	if isOptOut(cover) {
+		return fmt.Errorf("%w: opt-out for %s", ErrInsecureDelegation, owner)
+	}
+	return nil
 }
 
 // nsecProvesDenial reports whether the authenticated NSEC records prove the
@@ -183,16 +182,19 @@ func nsecProvesDenial(nsecs []*dns.NSEC, qname string, qtype uint16, rcode int) 
 }
 
 // nsecProvesNODATA proves that qname exists but the queried type does not, via
-// an NSEC matching qname whose bitmap lacks qtype, or via a wildcard NODATA.
+// an NSEC matching qname whose bitmap lacks qtype, via a wildcard NODATA, or
+// because qname is an empty non-terminal.
 func nsecProvesNODATA(nsecs []*dns.NSEC, qname string, qtype uint16) bool {
 	qname = dns.CanonicalName(qname)
 
 	// Direct NODATA: an NSEC owning qname with the type (and CNAME) absent.
 	for _, n := range nsecs {
-		if dns.CanonicalName(n.Hdr.Name) != qname {
-			continue
+		if dns.CanonicalName(n.Hdr.Name) == qname {
+			return !bitmapHasType(n.TypeBitMap, qtype)
 		}
-		return !slices.Contains(n.TypeBitMap, qtype) && !slices.Contains(n.TypeBitMap, dns.TypeCNAME)
+		if nsecProvesEmptyNonTerminal(n, qname) {
+			return true
+		}
 	}
 
 	// Wildcard NODATA: qname has no exact match (an NSEC covers it) but the
@@ -201,12 +203,11 @@ func nsecProvesNODATA(nsecs []*dns.NSEC, qname string, qtype uint16) bool {
 		if !nsecCovers(cover, qname) {
 			continue
 		}
-		wildcard := dns.CanonicalName("*." + nsecClosestEncloser(qname, cover))
+		wildcard := wildcardAt(nsecClosestEncloser(qname, cover))
 		for _, w := range nsecs {
-			if dns.CanonicalName(w.Hdr.Name) != wildcard {
-				continue
+			if dns.CanonicalName(w.Hdr.Name) == wildcard {
+				return !bitmapHasType(w.TypeBitMap, qtype)
 			}
-			return !slices.Contains(w.TypeBitMap, qtype) && !slices.Contains(w.TypeBitMap, dns.TypeCNAME)
 		}
 	}
 	return false
@@ -221,6 +222,9 @@ func nsecProvesNXDOMAIN(nsecs []*dns.NSEC, qname string) bool {
 	var ce string
 	covered := false
 	for _, n := range nsecs {
+		if nsecProvesEmptyNonTerminal(n, qname) {
+			return false
+		}
 		if nsecCovers(n, qname) {
 			ce = nsecClosestEncloser(qname, n)
 			covered = true
@@ -231,7 +235,7 @@ func nsecProvesNXDOMAIN(nsecs []*dns.NSEC, qname string) bool {
 		return false
 	}
 
-	wildcard := dns.CanonicalName("*." + ce)
+	wildcard := wildcardAt(ce)
 	for _, n := range nsecs {
 		// An exact wildcard match contradicts NXDOMAIN; only a covering NSEC
 		// (proving the wildcard does not exist) completes the proof.
@@ -243,6 +247,12 @@ func nsecProvesNXDOMAIN(nsecs []*dns.NSEC, qname string) bool {
 		}
 	}
 	return false
+}
+
+// nsecProvesEmptyNonTerminal reports whether the NSEC record proves that name
+// exists without any records, because there are names below it.
+func nsecProvesEmptyNonTerminal(n *dns.NSEC, name string) bool {
+	return nsecCovers(n, name) && dns.IsSubDomain(name, dns.CanonicalName(n.NextDomain))
 }
 
 // nsecClosestEncloser returns the closest encloser of qname implied by a
@@ -273,120 +283,163 @@ func nsecCovers(n *dns.NSEC, qname string) bool {
 }
 
 // nsec3ProvesDenial reports whether the authenticated NSEC3 records prove the
-// denial for the given response code.
-func nsec3ProvesDenial(nsec3s []*dns.NSEC3, qname string, qtype uint16, rcode int) bool {
+// denial for the given response code. If the proof involves an opt-out record,
+// there could still be an unsigned delegation (RFC 5155 §9.2).
+func (v *validation) nsec3ProvesDenial(nsec3s []*dns.NSEC3, qname string, qtype uint16, rcode int) (proven, optOut bool) {
 	if len(nsec3s) == 0 {
-		return false
+		return false, false
 	}
 	switch rcode {
 	case dns.RcodeNameError:
-		return nsec3ProvesNXDOMAIN(nsec3s, qname)
+		return v.nsec3ProvesNXDOMAIN(nsec3s, qname)
 	case dns.RcodeSuccess:
-		return nsec3ProvesNODATA(nsec3s, qname, qtype)
+		return v.nsec3ProvesNODATA(nsec3s, qname, qtype)
 	}
-	return false
+	return false, false
 }
 
 // nsec3ProvesNODATA proves that qname exists but the queried type does not.
-func nsec3ProvesNODATA(nsec3s []*dns.NSEC3, qname string, qtype uint16) bool {
-	qname = dns.CanonicalName(qname)
-
+func (v *validation) nsec3ProvesNODATA(nsec3s []*dns.NSEC3, qname string, qtype uint16) (proven, optOut bool) {
 	// Direct match with the type (and CNAME) absent.
-	for _, r := range nsec3s {
-		if r.Match(qname) {
-			return !slices.Contains(r.TypeBitMap, qtype) && !slices.Contains(r.TypeBitMap, dns.TypeCNAME)
-		}
+	if r := v.nsec3Matching(nsec3s, qname); r != nil {
+		return !bitmapHasType(r.TypeBitMap, qtype), false
 	}
 
-	// DS NODATA via opt-out: the name is covered by an opt-out NSEC3, proving
-	// no signed DS exists (RFC 5155 §6).
-	if qtype == dns.TypeDS && nsec3OptOutCovers(nsec3s, qname) {
-		return true
+	ce, cover := v.nsec3ClosestEncloser(nsec3s, qname)
+	if cover == nil {
+		return false, false
 	}
 
-	// Wildcard NODATA: closest encloser exists, next closer is covered, and the
-	// wildcard matches with the type absent.
-	ce, nextCloser, ok := nsec3ClosestEncloser(nsec3s, qname)
-	if ok && nsec3CoverAny(nsec3s, nextCloser) {
-		wildcard := "*." + ce
-		for _, r := range nsec3s {
-			if r.Match(wildcard) {
-				return !slices.Contains(r.TypeBitMap, qtype) && !slices.Contains(r.TypeBitMap, dns.TypeCNAME)
-			}
-		}
+	// DS NODATA via opt-out: an unsigned delegation doesn't need to have an
+	// NSEC3 (RFC 5155 §8.6).
+	if qtype == dns.TypeDS && isOptOut(cover) {
+		return true, true
 	}
-	return false
+
+	// Wildcard NODATA: the wildcard at the closest encloser matches with the
+	// type absent.
+	if r := v.nsec3Matching(nsec3s, wildcardAt(ce)); r != nil {
+		return !bitmapHasType(r.TypeBitMap, qtype), isOptOut(cover)
+	}
+	return false, false
 }
 
 // nsec3ProvesNXDOMAIN proves qname does not exist via the closest encloser
-// proof: a matching NSEC3 for the closest encloser, a covering NSEC3 for the
-// next closer name, and a covering NSEC3 for the wildcard at the closest
-// encloser. Opt-out on the next closer admits an (insecure) delegation.
+// proof and a covering NSEC3 for the wildcard at the closest encloser. With
+// opt-out, there could be an (insecure) delegation instead of the wildcard.
 // RFC 5155 §8.4, §8.7.
-func nsec3ProvesNXDOMAIN(nsec3s []*dns.NSEC3, qname string) bool {
-	ce, nextCloser, ok := nsec3ClosestEncloser(nsec3s, qname)
-	if !ok {
-		return false
+func (v *validation) nsec3ProvesNXDOMAIN(nsec3s []*dns.NSEC3, qname string) (proven, optOut bool) {
+	ce, cover := v.nsec3ClosestEncloser(nsec3s, qname)
+	if cover == nil {
+		return false, false
 	}
-	if !nsec3CoverAny(nsec3s, nextCloser) {
-		return false
+	if isOptOut(cover) {
+		return true, true
 	}
-	if nsec3CoverAny(nsec3s, "*."+ce) {
-		return true
-	}
-	// Opt-out: the next closer is covered by an opt-out NSEC3, so the name may
-	// be an unsigned delegation; the negative answer is acceptable.
-	return nsec3OptOutCovers(nsec3s, nextCloser)
+	return v.nsec3Covering(nsec3s, wildcardAt(ce)) != nil, false
 }
 
 // nsec3ClosestEncloser finds the longest ancestor of qname matched by an NSEC3
-// record and returns it together with the next closer name (that ancestor with
-// one more label from qname). The closest encloser is always a proper ancestor
-// of qname.
-func nsec3ClosestEncloser(nsec3s []*dns.NSEC3, qname string) (ce, nextCloser string, ok bool) {
-	qname = dns.CanonicalName(qname)
-	n := dns.CountLabel(qname)
-	for k := n - 1; k >= 0; k-- {
-		candidate := lastNLabels(qname, k)
-		if nsec3MatchAny(nsec3s, candidate) {
-			return candidate, lastNLabels(qname, k+1), true
+// record and returns it together with the record that covers the next closer name
+// (that ancestor with one more label from qname), or nil if there isn't one. The
+// closest encloser is always a proper ancestor of qname.
+func (v *validation) nsec3ClosestEncloser(nsec3s []*dns.NSEC3, qname string) (ce string, cover *dns.NSEC3) {
+	for n := dns.CountLabel(qname) - 1; n >= 0; n-- {
+		if ce := lastNLabels(qname, n); v.nsec3Matching(nsec3s, ce) != nil {
+			return ce, v.nsec3Covering(nsec3s, lastNLabels(qname, n+1))
 		}
 	}
-	return "", "", false
+	return "", nil
 }
 
-func nsec3MatchAny(nsec3s []*dns.NSEC3, name string) bool {
+// nsec3Matching returns the record for name, or nil if there is none.
+func (v *validation) nsec3Matching(nsec3s []*dns.NSEC3, name string) *dns.NSEC3 {
 	for _, r := range nsec3s {
-		if r.Match(name) {
-			return true
+		if v.nsec3Matches(r, name) {
+			return r
 		}
 	}
-	return false
+	return nil
+}
+
+// nsec3Covering returns a record that covers name, or nil if there is none.
+func (v *validation) nsec3Covering(nsec3s []*dns.NSEC3, name string) *dns.NSEC3 {
+	for _, r := range nsec3s {
+		if v.nsec3Covers(r, name) {
+			return r
+		}
+	}
+	return nil
+}
+
+// nsec3Matches reports whether the NSEC3 record is the one for name.
+func (v *validation) nsec3Matches(r *dns.NSEC3, name string) bool {
+	owner, zone := splitNSEC3Owner(r)
+	return dns.IsSubDomain(zone, name) && v.nsec3Hash(r, name) == owner
 }
 
 // nsec3Covers reports whether the hash of name falls between the owner and next
-// hash of the NSEC3 record. NSEC3.Cover() is also true for the owner itself,
-// which exists.
-func nsec3Covers(r *dns.NSEC3, name string) bool {
-	return r.Cover(name) && !r.Match(name)
+// hash of the NSEC3 record.
+func (v *validation) nsec3Covers(r *dns.NSEC3, name string) bool {
+	owner, zone := splitNSEC3Owner(r)
+	if !dns.IsSubDomain(zone, name) {
+		return false
+	}
+	hash := v.nsec3Hash(r, name)
+	if hash == "" {
+		return false
+	}
+	next := strings.ToUpper(r.NextDomain)
+	if owner < next {
+		return owner < hash && hash < next
+	}
+	return owner < hash || hash < next // Last one in the zone
 }
 
-func nsec3CoverAny(nsec3s []*dns.NSEC3, name string) bool {
-	for _, r := range nsec3s {
-		if nsec3Covers(r, name) {
-			return true
-		}
-	}
-	return false
+// nsec3Hash identifies the hash of a name.
+type nsec3Hash struct {
+	name, salt string
+	iterations uint16
 }
 
-func nsec3OptOutCovers(nsec3s []*dns.NSEC3, name string) bool {
-	for _, r := range nsec3s {
-		if r.Flags&1 == 1 && nsec3Covers(r, name) {
-			return true
-		}
+// nsec3Hash returns the hash of name with the parameters in the NSEC3 record, or
+// an empty string if the limit for the response is reached.
+func (v *validation) nsec3Hash(r *dns.NSEC3, name string) string {
+	key := nsec3Hash{name: name, salt: r.Salt, iterations: r.Iterations}
+	hash, ok := v.hashes[key]
+	if !ok && v.spendCryptoOp() == nil {
+		hash = dns.HashName(name, r.Hash, r.Iterations, r.Salt)
+		v.hashes[key] = hash
 	}
-	return false
+	return hash
+}
+
+// splitNSEC3Owner returns the hash and the zone from the owner name of an NSEC3.
+func splitNSEC3Owner(r *dns.NSEC3) (hash, zone string) {
+	hash, zone, _ = strings.Cut(dns.CanonicalName(r.Hdr.Name), ".")
+	return strings.ToUpper(hash), dns.Fqdn(zone)
+}
+
+// Highest number of NSEC3 iterations to accept, see RFC 9276 §3.2
+const maxNSEC3Iterations = 150
+
+// nsec3IsUsable reports whether an NSEC3 record signed by zone can be used in a
+// proof. RFC 5155 §8.1, §8.2.
+func nsec3IsUsable(r *dns.NSEC3, zone string) bool {
+	_, ownerZone := splitNSEC3Owner(r)
+	return ownerZone == zone && r.Hash == dns.SHA1 && r.Flags <= 1 && r.Iterations <= maxNSEC3Iterations
+}
+
+func isOptOut(r *dns.NSEC3) bool {
+	return r.Flags&1 == 1
+}
+
+// wildcardAt returns the name of the wildcard directly below name.
+func wildcardAt(name string) string {
+	if name == "." {
+		return "*."
+	}
+	return "*." + name
 }
 
 // lastNLabels returns the rightmost n labels of name as a fully-qualified
