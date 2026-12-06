@@ -168,9 +168,8 @@ func (v *Validator) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG) error {
 	for _, sig := range sigs {
 		// RFC 4035 §5.3.1: the RRSIG Signer's Name MUST be the zone that
 		// contains the RRset, i.e. equal to or an ancestor of the owner name.
-		// miekg/dns Verify() only does a textual strings.HasSuffix check, so a
-		// signer "tim." would be accepted for owner "victim." — enforce a
-		// label-aware comparison here before fetching keys for the signer.
+		// Verify() checks this as well, but checking it here first avoids
+		// building a chain of trust for a signer that can't be valid.
 		signer := dns.CanonicalName(sig.SignerName)
 		// dns.IsSubDomain(parent, child): true when child is at or below parent.
 		if !dns.IsSubDomain(signer, owner) {
