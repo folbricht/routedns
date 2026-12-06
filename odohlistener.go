@@ -89,7 +89,7 @@ func NewODoHListener(id, addr string, opt ODoHListenerOptions, resolver Resolver
 	dohOpt := DoHListenerOptions{
 		TLSConfig:     opt.TLSConfig,
 		ListenOptions: opt.ListenOptions,
-		customMux:     mux,
+		customMux:     allowedNetHandler(opt.AllowedNet, mux),
 	}
 	dohListen, err := NewDoHListener(id, addr, dohOpt, resolver)
 	if err != nil {

@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/miekg/dns"
@@ -169,4 +171,18 @@ func isAllowed(allowedNet []*net.IPNet, ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+// allowedNetHandler wraps an HTTP handler and refuses requests from clients that
+// are not in one of the allowed networks.
+func allowedNetHandler(allowedNet []*net.IPNet, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, _ := netip.ParseAddrPort(r.RemoteAddr)
+		if !isAllowed(allowedNet, client.Addr().AsSlice()) {
+			Log.Debug("refusing client ip", "client", r.RemoteAddr)
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
