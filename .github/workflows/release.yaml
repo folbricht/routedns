@@ -29,10 +29,12 @@ jobs:
           # generated changelog.
           fetch-depth: 0
 
+      # Not go-version-file: go.mod sets the minimum Go version for users of the
+      # library, and release binaries should have the latest security fixes.
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: stable
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
