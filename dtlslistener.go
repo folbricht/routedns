@@ -2,13 +2,19 @@ package rdns
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/pion/dtls/v3"
 )
+
+// Time a client has to complete the handshake. This is the read timeout in dns.Server which
+// covers the handshake for DoT, but not for DTLS.
+const dtlsHandshakeTimeout = 2 * time.Second
 
 // DTLSListener is a DNS listener/server for DNS-over-DTLS.
 type DTLSListener struct {
@@ -91,7 +97,10 @@ type dtlsListener struct {
 
 func (l dtlsListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
-	return &dtlsConn{Conn: conn}, err
+	if err != nil {
+		return nil, err
+	}
+	return &dtlsConn{Conn: conn.(*dtls.Conn)}, nil
 }
 
 // dtlsConn wraps a dtls.Conn to support partial read operations. While
@@ -99,8 +108,12 @@ func (l dtlsListener) Accept() (net.Conn, error) {
 // slices that are smaller than the data available. This wrapper adds a
 // buffer to allow github.com/miekg/dns to first read 2 bytes (size) and
 // then the rest of the DNS packet.
+//
+// The first Read() also performs the handshake in listeners, with a timeout.
+// The one in dtls.Conn ignores the read deadline and waits forever for a
+// client that doesn't respond.
 type dtlsConn struct {
-	net.Conn
+	*dtls.Conn
 	buf *bytes.Buffer
 }
 
@@ -109,6 +122,13 @@ func (c *dtlsConn) Read(b []byte) (int, error) {
 		n   int
 		err error
 	)
+	if c.buf == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), dtlsHandshakeTimeout)
+		defer cancel()
+		if err := c.HandshakeContext(ctx); err != nil {
+			return 0, err
+		}
+	}
 	if c.buf == nil || c.buf.Len() == 0 {
 		tmp := make([]byte, 4096)
 		n, err = c.Conn.Read(tmp)
