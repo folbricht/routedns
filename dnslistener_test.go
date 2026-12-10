@@ -1,0 +1,83 @@
+package rdns
+
+import (
+	"fmt"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+	"github.com/stretchr/testify/require"
+)
+
+// A CNAME to a CDN name with 8 AAAA records repeats the target name 8 times. Uncompressed
+// it is over 512 bytes, compressed it is about half that.
+func compressibleAnswer(q *dns.Msg) (*dns.Msg, error) {
+	a := new(dns.Msg)
+	a.SetReply(q)
+	target := "d111111abcdef8.cloudfront.net."
+	cname, err := dns.NewRR(q.Question[0].Name + " 60 IN CNAME " + target)
+	if err != nil {
+		return nil, err
+	}
+	a.Answer = append(a.Answer, cname)
+	for i := 1; i <= 8; i++ {
+		rr, err := dns.NewRR(fmt.Sprintf("%s 60 IN AAAA 2001:db8::%x", target, i))
+		if err != nil {
+			return nil, err
+		}
+		a.Answer = append(a.Answer, rr)
+	}
+	return a, nil
+}
+
+func TestDNSListenerCompressesResponses(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return compressibleAnswer(q)
+	}}
+
+	for _, tc := range []struct {
+		name    string
+		network string
+		edns    uint16 // 0 = no EDNS0
+	}{
+		// A forwarder such as dnsmasq asks with a large EDNS0 size and may relay the
+		// answer to a client that only accepts 512 bytes.
+		{"udp-edns-1232", "udp", 1232},
+		{"tcp-no-edns", "tcp", 0},
+		{"tcp-edns-1232", "tcp", 1232},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, err := getLnAddress()
+			require.NoError(t, err)
+			s := NewDNSListener("test-ln", addr, tc.network, ListenOptions{}, upstream)
+			go func() { _ = s.Start() }()
+			defer s.Stop()
+			time.Sleep(100 * time.Millisecond)
+
+			q := new(dns.Msg)
+			q.SetQuestion("video.example.com.", dns.TypeAAAA)
+			if tc.edns > 0 {
+				q.SetEdns0(tc.edns, false)
+			}
+
+			conn, err := net.DialTimeout(tc.network, addr, time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			co := &dns.Conn{Conn: conn, UDPSize: 4096}
+			require.NoError(t, co.WriteMsg(q))
+			raw, err := co.ReadMsgHeader(nil)
+			require.NoError(t, err)
+
+			a := new(dns.Msg)
+			require.NoError(t, a.Unpack(raw))
+			require.False(t, a.Truncated)
+			require.Len(t, a.Answer, 9)
+
+			uncompressed := a.Copy()
+			uncompressed.Compress = false
+			require.Less(t, len(raw), uncompressed.Len(), "response was sent without name compression")
+		})
+	}
+}
