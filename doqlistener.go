@@ -283,6 +283,9 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	// or for one behind a forwarder that relays our answer as-is.
 	a.Compress = true
 
+	// Pad the response (RFC 9250 5.4)
+	padAnswer(q, a)
+
 	p, bufPtr, err := packToPool(a)
 	if err != nil {
 		log.Warn("failed to encode response", "error", err)

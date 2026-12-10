@@ -276,6 +276,25 @@ func TestDoQListenerLargeAnswer(t *testing.T) {
 	require.Len(t, a.Answer, records)
 }
 
+// Responses to queries with EDNS0 are padded.
+func TestDoQListenerPadding(t *testing.T) {
+	addr := startTestDoQListener(t, new(TestResolver))
+	connection, err := quic.DialAddr(context.Background(), addr, doqTestClientConfig(t), nil)
+	require.NoError(t, err)
+	defer connection.CloseWithError(0, "")
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	q.SetEdns0(4096, false)
+	stream := writeDoQQuery(t, connection, q)
+
+	require.NoError(t, stream.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var length [2]byte
+	_, err = io.ReadFull(stream, length[:])
+	require.NoError(t, err)
+	require.Equal(t, uint16(ResponsePaddingBlockSize), binary.BigEndian.Uint16(length[:]))
+}
+
 // earlyDataRelay is a UDP proxy that can silence the server. Everything the
 // client sends is always forwarded; once armed, nothing the server sends is
 // delivered back. The client can then never see the server's handshake flight,
