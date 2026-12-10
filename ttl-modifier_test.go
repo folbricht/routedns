@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"math"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -37,58 +38,48 @@ func answerTTLs(a *dns.Msg) []uint32 {
 	return ttls
 }
 
-func TestTTLSelectFirst(t *testing.T) {
-	r := NewTTLModifier("test-ttl", ttlTestResolver(300, 60, 600), TTLModifierOptions{
-		SelectFunc: TTLSelectFirst,
-	})
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	a, err := r.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// All records must use the TTL of the first record
-	require.Equal(t, []uint32{300, 300, 300}, answerTTLs(a))
+func TestTTLModifier(t *testing.T) {
+	tests := map[string]struct {
+		opt      TTLModifierOptions
+		expected []uint32
+	}{
+		"none":         {TTLModifierOptions{}, []uint32{300, 60, 600}},
+		"min":          {TTLModifierOptions{MinTTL: 100}, []uint32{300, 100, 600}},
+		"max":          {TTLModifierOptions{MaxTTL: 100}, []uint32{100, 60, 100}},
+		"min and max":  {TTLModifierOptions{MinTTL: 100, MaxTTL: 500}, []uint32{300, 100, 500}},
+		"first":        {TTLModifierOptions{SelectFunc: TTLSelectFirst}, []uint32{300, 300, 300}},
+		"last":         {TTLModifierOptions{SelectFunc: TTLSelectLast}, []uint32{600, 600, 600}},
+		"lowest":       {TTLModifierOptions{SelectFunc: TTLSelectLowest}, []uint32{60, 60, 60}},
+		"highest":      {TTLModifierOptions{SelectFunc: TTLSelectHighest}, []uint32{600, 600, 600}},
+		"average":      {TTLModifierOptions{SelectFunc: TTLSelectAverage}, []uint32{320, 320, 320}},
+		"lowest, min":  {TTLModifierOptions{SelectFunc: TTLSelectLowest, MinTTL: 100}, []uint32{100, 100, 100}},
+		"highest, max": {TTLModifierOptions{SelectFunc: TTLSelectHighest, MaxTTL: 100}, []uint32{100, 100, 100}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := NewTTLModifier("test-ttl", ttlTestResolver(300, 60, 600), test.opt)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := r.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.expected, answerTTLs(a))
+		})
+	}
 }
 
-func TestTTLSelectLast(t *testing.T) {
-	r := NewTTLModifier("test-ttl", ttlTestResolver(300, 60, 600), TTLModifierOptions{
-		SelectFunc: TTLSelectLast,
-	})
-
+// The values don't fit in an int on 32-bit platforms.
+func TestTTLModifierLargeValues(t *testing.T) {
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
+
+	r := NewTTLModifier("test-ttl", ttlTestResolver(math.MaxInt32, math.MaxInt32), TTLModifierOptions{SelectFunc: TTLSelectAverage})
 	a, err := r.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
+	require.Equal(t, []uint32{math.MaxInt32, math.MaxInt32}, answerTTLs(a))
 
-	// All records must use the TTL of the last record
-	require.Equal(t, []uint32{600, 600, 600}, answerTTLs(a))
-}
-
-func TestTTLSelectLowest(t *testing.T) {
-	r := NewTTLModifier("test-ttl", ttlTestResolver(300, 60, 600), TTLModifierOptions{
-		SelectFunc: TTLSelectLowest,
-	})
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	a, err := r.Resolve(q, ClientInfo{})
+	r = NewTTLModifier("test-ttl", ttlTestResolver(300), TTLModifierOptions{SelectFunc: TTLSelectRandom})
+	_, err = r.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
-
-	require.Equal(t, []uint32{60, 60, 60}, answerTTLs(a))
-}
-
-func TestTTLSelectHighest(t *testing.T) {
-	r := NewTTLModifier("test-ttl", ttlTestResolver(300, 60, 600), TTLModifierOptions{
-		SelectFunc: TTLSelectHighest,
-	})
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	a, err := r.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	require.Equal(t, []uint32{600, 600, 600}, answerTTLs(a))
 }
 
 func TestTTLSelectRandom(t *testing.T) {
