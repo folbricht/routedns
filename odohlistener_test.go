@@ -40,6 +40,31 @@ func TestODoHListenerQuery(t *testing.T) {
 	require.Equal(t, "1", metrics.response.Get("NOERROR").String())
 }
 
+// Responses are padded, so answers of different sizes can't be told apart by
+// their encrypted length.
+func TestODoHListenerPadding(t *testing.T) {
+	l, err := NewODoHListener("test-odoh-padding", ":8443", ODoHListenerOptions{TLSConfig: new(tls.Config)}, new(TestResolver))
+	require.NoError(t, err)
+
+	short, long := new(dns.Msg), new(dns.Msg)
+	short.SetQuestion("a.", dns.TypeA)
+	long.SetQuestion("a.much.longer.name.example.com.", dns.TypeA)
+
+	r, queryContext := obliviousRequest(t, l, long)
+	w := httptest.NewRecorder()
+	l.ODoHqueryHandler(w, r)
+	require.Equal(t, w.Body.Len(), postObliviousQuery(t, l, short).Body.Len())
+
+	// The client has to get the message back without the padding
+	msg, err := odoh.UnmarshalDNSMessage(w.Body.Bytes())
+	require.NoError(t, err)
+	answer, err := queryContext.OpenAnswer(msg)
+	require.NoError(t, err)
+	a := new(dns.Msg)
+	require.NoError(t, a.Unpack(answer))
+	require.Equal(t, long.Question, a.Question)
+}
+
 // A dropped query (a nil response from the chain) is answered with no message
 // and counted as a drop rather than as a response.
 func TestODoHListenerDrop(t *testing.T) {
@@ -81,11 +106,12 @@ func TestODoHListenerAllowedNet(t *testing.T) {
 	// Not a valid request, so it's not forwarded when it is let through
 	proxy := httptest.NewRequest(http.MethodPost, ODOH_PROXY_PATH, nil)
 
+	query, _ := obliviousRequest(t, l, q)
 	requests := map[string]struct {
 		r      *http.Request
 		status int
 	}{
-		"query":  {obliviousRequest(t, l, q), http.StatusOK},
+		"query":  {query, http.StatusOK},
 		"doh":    {doh, http.StatusOK},
 		"config": {httptest.NewRequest(http.MethodGet, ODOH_CONFIG_PATH, nil), http.StatusOK},
 		"proxy":  {proxy, http.StatusBadRequest},
@@ -111,19 +137,21 @@ func TestODoHListenerAllowedNet(t *testing.T) {
 func postObliviousQuery(t *testing.T, l *ODoHListener, q *dns.Msg) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	l.ODoHqueryHandler(w, obliviousRequest(t, l, q))
+	r, _ := obliviousRequest(t, l, q)
+	l.ODoHqueryHandler(w, r)
 	return w
 }
 
-// Returns a request with a query encrypted for the listener's own key pair.
-func obliviousRequest(t *testing.T, l *ODoHListener, q *dns.Msg) *http.Request {
+// Returns a request with a query encrypted for the listener's own key pair, and
+// the context to decrypt the response with.
+func obliviousRequest(t *testing.T, l *ODoHListener, q *dns.Msg) (*http.Request, odoh.QueryContext) {
 	t.Helper()
 	packed, err := q.Pack()
 	require.NoError(t, err)
-	encrypted, _, err := l.odohKeyPair.Config.Contents.EncryptQuery(odoh.CreateObliviousDNSQuery(packed, 0))
+	encrypted, queryContext, err := l.odohKeyPair.Config.Contents.EncryptQuery(odoh.CreateObliviousDNSQuery(packed, 0))
 	require.NoError(t, err)
 
 	r := httptest.NewRequest(http.MethodPost, ODOH_QUERY_PATH, bytes.NewReader(encrypted.Marshal()))
 	r.Header.Set("Content-Type", ODOH_CONTENT_TYPE)
-	return r
+	return r, queryContext
 }

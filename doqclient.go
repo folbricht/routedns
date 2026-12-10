@@ -185,6 +185,9 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		edns0.Option = newOpt
 	}
 
+	// Pad the query (RFC 9250 5.4)
+	padQuery(qc)
+
 	deadlineTime := time.Now().Add(d.DoQClientOptions.QueryTimeout)
 	ctx, cancel := context.WithDeadline(context.Background(), deadlineTime)
 	defer cancel()

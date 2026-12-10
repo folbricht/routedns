@@ -283,7 +283,7 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	defer putPackBuf(bufPtr)
 
-	response := odoh.CreateObliviousDNSResponse(p, 0)
+	response := odoh.CreateObliviousDNSResponse(p, odohPadLen(p, ResponsePaddingBlockSize))
 	obliviousResponse, err := responseContext.EncryptResponse(response)
 	if err != nil {
 		metrics.err.Add("encrypt", 1)

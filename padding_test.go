@@ -54,6 +54,30 @@ func TestQueryPadding(t *testing.T) {
 	require.Zero(t, q.Len()%QueryPaddingBlockSize, "query not padded to the correct length")
 }
 
+// Padding that's already in a message is replaced. It's not always of type
+// EDNS0_PADDING, the edns0-modifier adds all options as EDNS0_LOCAL.
+func TestReplacePadding(t *testing.T) {
+	for _, opt := range []dns.EDNS0{
+		&dns.EDNS0_PADDING{Padding: make([]byte, 10)},
+		&dns.EDNS0_LOCAL{Code: dns.EDNS0PADDING, Data: make([]byte, 10)},
+	} {
+		q := new(dns.Msg)
+		q.SetQuestion("google.com.", dns.TypeA)
+		q.SetEdns0(4096, false)
+		a := q.Copy()
+		q.IsEdns0().Option = []dns.EDNS0{opt}
+		a.IsEdns0().Option = []dns.EDNS0{opt}
+
+		padQuery(q)
+		require.Len(t, q.IsEdns0().Option, 1)
+		require.Equal(t, QueryPaddingBlockSize, q.Len())
+
+		padAnswer(q, a)
+		require.Len(t, a.IsEdns0().Option, 1)
+		require.Equal(t, ResponsePaddingBlockSize, a.Len())
+	}
+}
+
 func TestStripPadding(t *testing.T) {
 	q := new(dns.Msg)
 	q.SetQuestion("google.com.", dns.TypeA)

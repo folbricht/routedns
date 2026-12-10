@@ -164,7 +164,7 @@ func (d *ODoHClient) buildTargetQuery(q *dns.Msg) (odoh.ObliviousDNSMessage, odo
 	if err != nil {
 		return odoh.ObliviousDNSMessage{}, odoh.QueryContext{}, err
 	}
-	odohQ := odoh.CreateObliviousDNSQuery(msg, 0)
+	odohQ := odoh.CreateObliviousDNSQuery(msg, odohPadLen(msg, QueryPaddingBlockSize))
 	return key.EncryptQuery(odohQ)
 }
 
