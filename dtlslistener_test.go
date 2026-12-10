@@ -76,12 +76,6 @@ func TestDTLSListenerPSK(t *testing.T) {
 
 // The key has to be verified, not just accepted, so a client with the wrong
 // one must not get an answer through.
-//
-// The listener is stopped without waiting here. Shutdown blocks after a
-// handshake the peer abandoned, because dns.Server.Shutdown waits on the
-// connection pion left behind. That is a pre-existing issue in the DTLS
-// listener, unrelated to pre-shared keys: the same happens with certificates,
-// and it does not affect the successful path above.
 func TestDTLSListenerPSKMismatch(t *testing.T) {
 	upstream := new(TestResolver)
 
@@ -92,7 +86,7 @@ func TestDTLSListenerPSKMismatch(t *testing.T) {
 	require.NoError(t, err)
 	s := NewDTLSListener("test-dtls-psk-mismatch", addr, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
 	go s.Start()
-	defer func() { go s.Stop() }()
+	defer s.Stop()
 	time.Sleep(time.Second)
 
 	clientConfig, err := DTLSClientConfig("", "", "", &PSK{Key: []byte{0xff, 0xfe, 0xfd, 0xfc}, Identity: "test-client"})
@@ -105,6 +99,49 @@ func TestDTLSListenerPSKMismatch(t *testing.T) {
 	_, err = c.Resolve(q, ClientInfo{})
 	require.Error(t, err, "a query must not succeed with the wrong key")
 	require.Equal(t, 0, upstream.HitCount(), "the query must not reach the upstream")
+}
+
+// Clients that don't complete the handshake are disconnected, and don't prevent
+// the listener from stopping.
+func TestDTLSListenerAbandonedHandshake(t *testing.T) {
+	// Record the first packet of a handshake
+	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer sink.Close()
+	client, err := dtls.DialWithOptions("udp", sink.LocalAddr().(*net.UDPAddr), dtls.WithInsecureSkipVerify(true))
+	require.NoError(t, err)
+	go client.Handshake()
+	hello := make([]byte, 4096)
+	n, _, err := sink.ReadFrom(hello)
+	require.NoError(t, err)
+	client.Close()
+
+	addr, err := getUDPLnAddress()
+	require.NoError(t, err)
+	config, err := DTLSServerConfig("", "testdata/server.crt", "testdata/server.key", false, nil)
+	require.NoError(t, err)
+	s := NewDTLSListener("test-dtls-abandoned", addr, DTLSListenerOptions{DTLSConfig: config}, new(TestResolver))
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Start() }()
+	time.Sleep(time.Second)
+
+	// The listener responds to the packet, which shows there's a connection, but gets
+	// nothing more from the client.
+	conn, err := net.Dial("udp", addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.Write(hello[:n])
+	require.NoError(t, err)
+	_, err = conn.Read(make([]byte, 4096))
+	require.NoError(t, err)
+
+	go s.Stop()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(2 * dtlsHandshakeTimeout):
+		require.Fail(t, "listener did not stop")
+	}
 }
 
 // A client PSK without an identity is rejected up front, since pion fails the

@@ -41,6 +41,11 @@ func TestConnectionAttemptTimeout(t *testing.T) {
 	require.NoError(t, err)
 	tcp, err := NewDNSClient("test-hang-tcp", "127.0.0.1:53", "tcp", DNSClientOptions{})
 	require.NoError(t, err)
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer silent.Close()
+	dtls, err := NewDTLSClient("test-hang-dtls", silent.LocalAddr().String(), DTLSClientOptions{})
+	require.NoError(t, err)
 	doh, err := dohTcpTransport(DoHClientOptions{})
 	require.NoError(t, err)
 	dohLocal, err := dohTcpTransport(DoHClientOptions{LocalAddr: net.IPv4(127, 0, 0, 1)})
@@ -56,6 +61,7 @@ func TestConnectionAttemptTimeout(t *testing.T) {
 	dialers := map[string]func(addr string) error{
 		"dot":               func(addr string) error { _, err := dot.pipeline.client.Dial(addr); return err },
 		"tcp":               func(addr string) error { _, err := tcp.pipeline.client.Dial(addr); return err },
+		"dtls":              func(addr string) error { _, err := dtls.pipeline.client.Dial(addr); return err },
 		"doh":               get(doh),
 		"doh-local-address": get(dohLocal),
 	}
