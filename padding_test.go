@@ -15,23 +15,22 @@ func TestAnswerPadding(t *testing.T) {
 	a.SetReply(q)
 
 	// No EDNS0 in the query, there should be none in the answer either
-	padAnswer(q, a)
+	padAnswer(q, a, dns.MaxMsgSize)
 	edns0 := a.IsEdns0()
 	require.Nil(t, edns0, "unexpected EDNS0 option in response")
 
 	// With EDNS0 in the query now, should see padding in the response
 	q.SetEdns0(4096, false)
 	a.SetReply(q)
-	padAnswer(q, a)
+	padAnswer(q, a, dns.MaxMsgSize)
 	edns0 = a.IsEdns0()
 	require.NotNil(t, edns0, "missing EDNS0 in response")
 	require.Zero(t, a.Len()%ResponsePaddingBlockSize, "response not padded to the correct length")
 
 	// Use padding on packet that needs to be smaller than the usual padded size
 	maxSize := ResponsePaddingBlockSize - 10
-	q.SetEdns0(uint16(maxSize), false)
 	a.SetReply(q)
-	padAnswer(q, a)
+	padAnswer(q, a, maxSize)
 	edns0 = a.IsEdns0()
 	require.NotNil(t, edns0, "missing EDNS0 in response")
 	require.Equal(t, maxSize, a.Len(), "not padded to the correct length")
@@ -72,7 +71,7 @@ func TestReplacePadding(t *testing.T) {
 		require.Len(t, q.IsEdns0().Option, 1)
 		require.Equal(t, QueryPaddingBlockSize, q.Len())
 
-		padAnswer(q, a)
+		padAnswer(q, a, dns.MaxMsgSize)
 		require.Len(t, a.IsEdns0().Option, 1)
 		require.Equal(t, ResponsePaddingBlockSize, a.Len())
 	}

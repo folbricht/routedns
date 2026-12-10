@@ -385,7 +385,7 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 	a.Compress = true
 
 	// Pad the packet according to rfc8467 and rfc7830
-	padAnswer(q, a)
+	padAnswer(q, a, dns.MaxMsgSize)
 
 	s.metrics.response.Add(rCode(a), 1)
 	out, bufPtr, err := packToPool(a)

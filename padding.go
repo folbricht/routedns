@@ -13,8 +13,9 @@ var respPadBuf [ResponsePaddingBlockSize]byte
 var queryPadBuf [QueryPaddingBlockSize]byte
 
 // Add padding to an answer before it's sent back over DoH or DoT according to rfc8467.
+// No padding is added beyond maxSize.
 // Don't call this for un-encrypted responses as they should not be padded.
-func padAnswer(q, a *dns.Msg) {
+func padAnswer(q, a *dns.Msg, maxSize int) {
 	edns0q := q.IsEdns0()
 	if edns0q == nil { // Don't pad if the client does not support EDNS0
 		return
@@ -36,10 +37,9 @@ func padAnswer(q, a *dns.Msg) {
 	len := a.Len()
 	padLen := ResponsePaddingBlockSize - len%ResponsePaddingBlockSize
 
-	// If padding would make the packet larger than the request EDNS0 allows, we need
-	// to truncate it.
-	if len+padLen > int(edns0q.UDPSize()) {
-		padLen = max(int(edns0q.UDPSize())-len,
+	// If padding would make the packet larger than allowed, we need to truncate it.
+	if len+padLen > maxSize {
+		padLen = max(maxSize-len,
 			// Still doesn't fit? Give up on padding
 			0)
 	}

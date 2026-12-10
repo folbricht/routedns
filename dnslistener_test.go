@@ -3,6 +3,7 @@ package rdns
 import (
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,4 +81,46 @@ func TestDNSListenerCompressesResponses(t *testing.T) {
 			require.Less(t, len(raw), uncompressed.Len(), "response was sent without name compression")
 		})
 	}
+}
+
+// The UDP size in a query limits the padding over DTLS, but not over DoT.
+func TestDNSListenerPaddingSize(t *testing.T) {
+	const udpSize = 1232
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		for range 4 {
+			a.Answer = append(a.Answer, &dns.TXT{
+				Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+				Txt: []string{strings.Repeat("a", 250)},
+			})
+		}
+		return a, nil
+	}}
+
+	for protocol, size := range map[string]int{
+		"dot":  3 * ResponsePaddingBlockSize,
+		"dtls": udpSize,
+	} {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeTXT)
+		q.SetEdns0(udpSize, false)
+		w := new(testResponseWriter)
+		listenHandler("test-ln", protocol, "", upstream, nil)(w, q)
+		require.Len(t, w.msg.Answer, 4)
+		require.Equal(t, size, w.msg.Len(), protocol)
+	}
+}
+
+// testResponseWriter keeps the response a handler writes.
+type testResponseWriter struct {
+	dns.ResponseWriter
+	msg *dns.Msg
+}
+
+func (w *testResponseWriter) RemoteAddr() net.Addr { return new(net.UDPAddr) }
+
+func (w *testResponseWriter) WriteMsg(m *dns.Msg) error {
+	w.msg = m
+	return nil
 }
