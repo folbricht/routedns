@@ -62,160 +62,57 @@ func TestDoHListenerSimple(t *testing.T) {
 
 	// The upstream resolver should have seen the query
 	require.Equal(t, 2, upstream.HitCount())
-
-	// The listener should not use X-Forwarded-For if HTTPProxyNet is not set.
-	require.Nil(t, s.opt.HTTPProxyNet)
-	r, _ := http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "10.0.1.3")
-	client := s.extractClientAddress(r)
-	require.Equal(t, "10.0.0.2", client.String())
 }
 
-func TestClientBehindProxy(t *testing.T) {
-	upstream := new(TestResolver)
+// The client address is taken from X-Forwarded-For, but only if the request is from
+// a trusted proxy and only what that proxy has added to it.
+func TestDoHListenerClientAddress(t *testing.T) {
+	const proxy4, proxy6 = "10.0.0.2", "2001:db8::2"
+	tests := map[string]struct {
+		proxyNet string
+		remote   string
+		header   []string // X-Forwarded-For lines
+		expected string
+	}{
+		"no proxy configured":       {"", proxy4, []string{"192.0.2.1"}, proxy4},
+		"not from the proxy":        {proxy4 + "/32", "192.0.2.9", nil, "192.0.2.9"},
+		"not from the proxy, ip6":   {proxy6 + "/128", "2001:db8::9", nil, "2001:db8::9"},
+		"header not from the proxy": {proxy4 + "/32", "192.0.2.9", []string{"192.0.2.1, " + proxy4}, "192.0.2.9"},
+		"no header":                 {proxy4 + "/32", proxy4, nil, proxy4},
+		"no header, ip6":            {proxy6 + "/128", proxy6, nil, proxy6},
+		"header":                    {proxy4 + "/32", proxy4, []string{"192.0.2.1"}, "192.0.2.1"},
+		"header, ip6 client":        {proxy4 + "/32", proxy4, []string{"2001:db8::9"}, "2001:db8::9"},
+		"header, ip6 proxy":         {proxy6 + "/128", proxy6, []string{"192.0.2.1"}, "192.0.2.1"},
+		"invalid header":            {proxy4 + "/32", proxy4, []string{"my-other-computer"}, proxy4},
 
-	// Find a free port for the listener
-	addr, err := getLnAddress()
-	require.NoError(t, err)
+		// The client runs on the proxy itself
+		"loopback":      {proxy4 + "/32", proxy4, []string{"127.0.0.1"}, proxy4},
+		"loopback, ip6": {proxy4 + "/32", proxy4, []string{"::1"}, proxy4},
 
-	// Create the listener
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
+		// Everything but the last entry could be spoofed
+		"several entries": {proxy4 + "/32", proxy4, []string{"198.51.100.1, 192.0.2.1"}, "192.0.2.1"},
+		"several lines":   {proxy4 + "/32", proxy4, []string{"198.51.100.1", "192.0.2.1"}, "192.0.2.1"},
+		"long header":     {proxy4 + "/32", proxy4, []string{"198.51.100.1, " + strings.Repeat("A", 1100) + ", 192.0.2.1"}, "192.0.2.1"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var opt DoHListenerOptions
+			if test.proxyNet != "" {
+				_, proxyNet, err := net.ParseCIDR(test.proxyNet)
+				require.NoError(t, err)
+				opt.HTTPProxyNet = proxyNet
+			}
+			s, err := NewDoHListener("test-doh", "", opt, new(TestResolver))
+			require.NoError(t, err)
 
-	expectedProxyAddr := "10.0.0.2"
-	expectedProxyNet := "10.0.0.2/32"
-	_, proxyNet, err := net.ParseCIDR(expectedProxyNet)
-	require.NoError(t, err)
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig, HTTPProxyNet: proxyNet}, upstream)
-	require.NoError(t, err)
-
-	// Verify that the ProxyNet has been set.
-	require.Equal(t, expectedProxyNet, s.opt.HTTPProxyNet.String())
-
-	// There is no proxy.
-	r, _ := http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "192.168.1.2:1234"
-	client := s.extractClientAddress(r)
-	require.Equal(t, "192.168.1.2", client.String())
-
-	// The client is our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	client = s.extractClientAddress(r)
-	require.Equal(t, expectedProxyAddr, client.String())
-
-	// The client is running on and behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "127.0.0.1")
-	client = s.extractClientAddress(r)
-	require.Equal(t, expectedProxyAddr, client.String())
-
-	// The IPv6 client is running on and behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "::1")
-	client = s.extractClientAddress(r)
-	require.Equal(t, expectedProxyAddr, client.String())
-
-	// The client is behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "10.0.1.5")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "10.0.1.5", client.String())
-
-	// X-Forwarded-For is invalid.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "my-other-computer")
-	client = s.extractClientAddress(r)
-	require.Equal(t, expectedProxyAddr, client.String())
-
-	// The IPv6 client behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "2001:4860:4860::8")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "2001:4860:4860::8", client.String())
-
-	// The client is behind an untrusted proxy (10.0.1.6) behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "192.168.1.2, 10.0.1.6")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "10.0.1.6", client.String())
-
-	// Our proxy is behind an untrusted proxy (10.0.1.6), ignore XFF.
-	// In the future we might parse XFF to determine the client is 192.168.1.2.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.1.6:1234"
-	r.Header.Add("X-Forwarded-For", "192.168.1.2, 10.0.0.2")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "10.0.1.6", client.String())
-
-	// The attacker sends a spoofed X-Forwarded-For and our proxy appends
-	// its own as a separate header line (as HAProxy and others do). The
-	// spoofed first line must be ignored in favor of the proxy-supplied one.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	r.Header.Add("X-Forwarded-For", "1.2.3.4")
-	r.Header.Add("X-Forwarded-For", "10.0.1.5")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "10.0.1.5", client.String())
-
-	// The attacker pads the (client-controlled) X-Forwarded-For prefix past
-	// 1KB to try to make the request be attributed to the trusted proxy IP.
-	// Our proxy still appends the real client IP as the last entry, which
-	// must be used regardless of overall header length.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "10.0.0.2:1234"
-	padding := strings.Repeat("A", 1100)
-	r.Header.Add("X-Forwarded-For", "203.0.113.50, "+padding+", 203.0.113.50")
-	client = s.extractClientAddress(r)
-	require.Equal(t, "203.0.113.50", client.String())
-}
-
-func TestIPv6Proxy(t *testing.T) {
-	upstream := new(TestResolver)
-
-	// Find a free port for the listener
-	addr, err := getLnAddress()
-	require.NoError(t, err)
-
-	// Create the listener
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
-
-	expectedProxyAddr := "2001:4860:4860::8"
-	expectedProxyNet := "2001:4860:4860::8/128"
-	_, proxyNet, err := net.ParseCIDR(expectedProxyNet)
-	require.NoError(t, err)
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig, HTTPProxyNet: proxyNet}, upstream)
-	require.NoError(t, err)
-
-	// Verify that the ProxyNet has been set.
-	require.Equal(t, expectedProxyNet, s.opt.HTTPProxyNet.String())
-
-	// There is no proxy.
-	r, _ := http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "[2001:4860:4860::1]:1234"
-	client := s.extractClientAddress(r)
-	require.Equal(t, "2001:4860:4860::1", client.String())
-
-	// The client is our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "[2001:4860:4860::8]:1234"
-	client = s.extractClientAddress(r)
-	require.Equal(t, expectedProxyAddr, client.String())
-
-	// The client is behind our proxy.
-	r, _ = http.NewRequest("GET", "https://www.example.com", nil)
-	r.RemoteAddr = "[2001:4860:4860::8]:1234"
-	r.Header.Add("X-Forwarded-For", "10.0.1.5")
-	client = s.extractClientAddress(r)
-	require.Equal(t, net.IPv4(10, 0, 1, 5), client)
+			r := httptest.NewRequest("GET", "/dns-query", nil)
+			r.RemoteAddr = net.JoinHostPort(test.remote, "1234")
+			for _, line := range test.header {
+				r.Header.Add("X-Forwarded-For", line)
+			}
+			require.Equal(t, test.expected, s.extractClientAddress(r).String())
+		})
+	}
 }
 
 // TestDoHListenerPostBodySizeLimit verifies the DoH POST handler bounds the

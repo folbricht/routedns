@@ -6,8 +6,10 @@ import (
 	"io"
 	"log/slog"
 	"sync/atomic"
+	"testing"
 
 	"github.com/miekg/dns"
+	"github.com/stretchr/testify/require"
 )
 
 func init() {
@@ -58,4 +60,68 @@ func metricValue(m *expvar.Map, key string) int64 {
 		return v.Value()
 	}
 	return 0
+}
+
+// A response without records is a failure with empty-error, unless it was made that way by
+// a blocklist.
+func TestIsSuccessResponse(t *testing.T) {
+	const (
+		a     = dns.TypeA
+		cname = dns.TypeCNAME
+		soa   = dns.TypeSOA
+		hinfo = dns.TypeHINFO
+		any   = dns.TypeANY
+	)
+	tests := map[string]struct {
+		rcode         int
+		qtype         uint16
+		answer        []uint16 // Record types
+		ede           []uint16 // Extended error codes
+		servfailError bool
+		emptyError    bool
+		expected      bool
+	}{
+		"servfail":                     {rcode: dns.RcodeServerFailure, qtype: a, expected: true},
+		"servfail, servfail-error":     {rcode: dns.RcodeServerFailure, qtype: a, servfailError: true, expected: false},
+		"refused":                      {rcode: dns.RcodeRefused, qtype: a, expected: false},
+		"not implemented":              {rcode: dns.RcodeNotImplemented, qtype: a, expected: false},
+		"nxdomain":                     {rcode: dns.RcodeNameError, qtype: a, expected: true},
+		"nxdomain, empty-error":        {rcode: dns.RcodeNameError, qtype: a, emptyError: true, expected: false},
+		"nxdomain blocked":             {rcode: dns.RcodeNameError, qtype: a, ede: []uint16{dns.ExtendedErrorCodeBlocked}, emptyError: true, expected: true},
+		"empty":                        {qtype: a, expected: true},
+		"empty, empty-error":           {qtype: a, emptyError: true, expected: false},
+		"empty blocked":                {qtype: a, ede: []uint16{dns.ExtendedErrorCodeBlocked}, emptyError: true, expected: true},
+		"empty censored":               {qtype: a, ede: []uint16{dns.ExtendedErrorCodeCensored}, emptyError: true, expected: true},
+		"empty filtered":               {qtype: a, ede: []uint16{dns.ExtendedErrorCodeFiltered}, emptyError: true, expected: true},
+		"empty prohibited":             {qtype: a, ede: []uint16{dns.ExtendedErrorCodeProhibited}, emptyError: true, expected: false},
+		"empty, other error":           {qtype: a, ede: []uint16{dns.ExtendedErrorCodeOther}, emptyError: true, expected: false},
+		"empty, unknown error":         {qtype: a, ede: []uint16{9999}, emptyError: true, expected: false},
+		"empty, several errors":        {qtype: a, ede: []uint16{dns.ExtendedErrorCodeOther, dns.ExtendedErrorCodeBlocked}, emptyError: true, expected: true},
+		"answer":                       {qtype: a, answer: []uint16{a}, emptyError: true, expected: true},
+		"answer after alias":           {qtype: a, answer: []uint16{cname, a}, emptyError: true, expected: true},
+		"alias without answer":         {qtype: a, answer: []uint16{cname}, emptyError: true, expected: false},
+		"alias asked for":              {qtype: cname, answer: []uint16{cname}, emptyError: true, expected: true},
+		"only soa":                     {qtype: a, answer: []uint16{soa}, emptyError: true, expected: false},
+		"any":                          {qtype: any, answer: []uint16{a}, emptyError: true, expected: true},
+		"any refused with hinfo":       {qtype: any, answer: []uint16{hinfo}, emptyError: true, expected: false},
+		"any with hinfo and an answer": {qtype: any, answer: []uint16{hinfo, a}, emptyError: true, expected: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			msg := new(dns.Msg)
+			msg.SetQuestion("example.com.", test.qtype)
+			msg.Rcode = test.rcode
+			for _, rrtype := range test.answer {
+				msg.Answer = append(msg.Answer, &dns.ANY{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: rrtype}})
+			}
+			msg.SetEdns0(4096, false)
+			for _, code := range test.ede {
+				msg.IsEdns0().Option = append(msg.IsEdns0().Option, &dns.EDNS0_EDE{InfoCode: code})
+			}
+			require.Equal(t, test.expected, isSuccessResponse(msg, test.servfailError, test.emptyError))
+		})
+	}
+
+	// The query was dropped
+	require.True(t, isSuccessResponse(nil, true, true))
 }

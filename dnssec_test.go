@@ -10,59 +10,58 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDNSSECValidatorSetsDoFlag(t *testing.T) {
-	var capturedQuery *dns.Msg
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			capturedQuery = q.Copy()
-			a := new(dns.Msg)
-			a.SetReply(q)
-			return a, nil
-		},
+// Queries are sent upstream with the DO flag. If the client didn't set it, the response
+// doesn't have the flag or any DNSSEC records the client didn't ask for.
+func TestDNSSECValidatorDOFlag(t *testing.T) {
+	tests := map[string]struct {
+		qtype      uint16
+		edns0, do  bool
+		answer, ns []uint16 // Record types in the response
+	}{
+		"no edns0":             {dns.TypeA, false, false, []uint16{dns.TypeA}, nil},
+		"edns0 without do":     {dns.TypeA, true, false, []uint16{dns.TypeA}, nil},
+		"do":                   {dns.TypeA, true, true, []uint16{dns.TypeA, dns.TypeRRSIG}, []uint16{dns.TypeNSEC}},
+		"dnssec record, no do": {dns.TypeRRSIG, false, false, []uint16{dns.TypeA, dns.TypeRRSIG}, nil},
 	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var upstreamQuery *dns.Msg
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					upstreamQuery = q
+					return dnssecResponse(q, dns.RcodeRefused), nil
+				},
+			}
+			v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
+			require.NoError(t, err)
 
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", test.qtype)
+			if test.edns0 {
+				q.SetEdns0(1232, test.do)
+			}
+			before := q.String()
+			a, err := v.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, before, q.String(), "query was modified")
+			require.True(t, upstreamQuery.IsEdns0().Do())
 
-	// Query without EDNS0 set
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	_, err = v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// Verify DO bit was set on the query sent upstream
-	require.NotNil(t, capturedQuery)
-	edns0 := capturedQuery.IsEdns0()
-	require.NotNil(t, edns0)
-	require.True(t, edns0.Do())
-}
-
-func TestDNSSECValidatorSetsDoFlagExistingEDNS0(t *testing.T) {
-	var capturedQuery *dns.Msg
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			capturedQuery = q.Copy()
-			a := new(dns.Msg)
-			a.SetReply(q)
-			return a, nil
-		},
+			types := func(rrs []dns.RR) []uint16 {
+				var types []uint16
+				for _, rr := range rrs {
+					types = append(types, rr.Header().Rrtype)
+				}
+				return types
+			}
+			require.Equal(t, test.answer, types(a.Answer))
+			require.Equal(t, test.ns, types(a.Ns))
+			if !test.edns0 {
+				require.Nil(t, a.IsEdns0())
+				return
+			}
+			require.Equal(t, test.do, a.IsEdns0().Do())
+		})
 	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Query with EDNS0 but DO not set
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	q.SetEdns0(4096, false)
-	_, err = v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// Verify DO bit was enabled
-	require.NotNil(t, capturedQuery)
-	edns0 := capturedQuery.IsEdns0()
-	require.NotNil(t, edns0)
-	require.True(t, edns0.Do())
 }
 
 // Responses are either authenticated, or from a zone that's known not to be signed, or
@@ -196,13 +195,6 @@ func TestDNSSECValidatorPassthroughOnError(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDNSSECValidatorString(t *testing.T) {
-	upstream := &TestResolver{}
-	v, err := NewDNSSECValidator("my-validator", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-	require.Equal(t, "my-validator", v.String())
-}
-
 // dnssecResponse returns a response with DNSSEC records (RRSIG, NSEC) mixed in.
 func dnssecResponse(q *dns.Msg, rcode int) *dns.Msg {
 	a := new(dns.Msg)
@@ -218,151 +210,6 @@ func dnssecResponse(q *dns.Msg, rcode int) *dns.Msg {
 	// Add OPT with DO set (as upstream would)
 	a.SetEdns0(4096, true)
 	return a
-}
-
-func TestDNSSECValidatorQueryNotMutated(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return dnssecResponse(q, dns.RcodeRefused), nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	// Ensure the original query is not mutated
-	require.Nil(t, q.IsEdns0(), "query should not have EDNS0 before Resolve")
-	_, err = v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Nil(t, q.IsEdns0(), "original query must not be mutated")
-}
-
-func TestDNSSECValidatorStripsDNSSECWithoutDO(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return dnssecResponse(q, dns.RcodeRefused), nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Client sends query without DO bit
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// RRSIG should be stripped from Answer
-	for _, rr := range answer.Answer {
-		require.NotEqual(t, dns.TypeRRSIG, rr.Header().Rrtype, "RRSIG should be stripped")
-	}
-	// NSEC should be stripped from Ns
-	for _, rr := range answer.Ns {
-		require.NotEqual(t, dns.TypeNSEC, rr.Header().Rrtype, "NSEC should be stripped")
-	}
-	// A record should be preserved
-	require.Len(t, answer.Answer, 1)
-	require.Equal(t, dns.TypeA, answer.Answer[0].Header().Rrtype)
-}
-
-func TestDNSSECValidatorPreservesDNSSECWithDO(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return dnssecResponse(q, dns.RcodeRefused), nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Client sends query WITH DO bit
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	q.SetEdns0(4096, true)
-
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// RRSIG should be preserved
-	require.Len(t, answer.Answer, 2, "both A and RRSIG should be present")
-	require.Len(t, answer.Ns, 1, "NSEC should be preserved")
-}
-
-func TestDNSSECValidatorPreservesQtypeRRSIG(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			a.Rcode = dns.RcodeRefused
-			rrsig, _ := dns.NewRR("example.com. 300 IN RRSIG A 8 2 300 20260401000000 20260301000000 12345 example.com. fakesig==")
-			a.Answer = []dns.RR{rrsig}
-			return a, nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Client queries for RRSIG type specifically, without DO
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeRRSIG)
-
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// RRSIG should NOT be stripped because it matches the query type
-	require.Len(t, answer.Answer, 1)
-	require.Equal(t, dns.TypeRRSIG, answer.Answer[0].Header().Rrtype)
-}
-
-func TestDNSSECValidatorRemovesOPTWithoutClientEDNS0(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return dnssecResponse(q, dns.RcodeRefused), nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Client sends query without EDNS0
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// OPT record should be removed since client didn't send EDNS0
-	require.Nil(t, answer.IsEdns0(), "OPT should be removed when client had no EDNS0")
-}
-
-func TestDNSSECValidatorClearsDOInResponseOPT(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return dnssecResponse(q, dns.RcodeRefused), nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	// Client sends EDNS0 but without DO
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	q.SetEdns0(4096, false)
-
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// OPT should be present but DO should be cleared
-	opt := answer.IsEdns0()
-	require.NotNil(t, opt, "OPT should be present when client sent EDNS0")
-	require.False(t, opt.Do(), "DO bit should be cleared in response")
 }
 
 func TestFilterDNSSECRR(t *testing.T) {

@@ -7,39 +7,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSetUDPSizeWithoutEDNS0(t *testing.T) {
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	setUDPSize(q, 1232)
-
-	// An OPT record is added carrying the new size
-	edns0 := q.IsEdns0()
-	require.NotNil(t, edns0)
-	require.Equal(t, uint16(1232), edns0.UDPSize())
-}
-
-func TestSetUDPSizeWithEDNS0(t *testing.T) {
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	q.SetEdns0(512, false)
-
-	setUDPSize(q, 1232)
-
-	// The record already there is updated rather than a second one added
-	require.Len(t, q.Extra, 1)
-	edns0 := q.IsEdns0()
-	require.NotNil(t, edns0)
-	require.Equal(t, uint16(1232), edns0.UDPSize())
-}
-
-func TestSetUDPSizeDisabled(t *testing.T) {
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	// Size 0 leaves the query untouched
-	setUDPSize(q, 0)
-	require.Nil(t, q.IsEdns0())
+func TestSetUDPSize(t *testing.T) {
+	tests := map[string]struct {
+		before   uint16 // Size in the query, 0 if it doesn't have EDNS0
+		size     uint16
+		expected uint16
+	}{
+		"added":                  {0, 1232, 1232},
+		"replaced":               {512, 1232, 1232},
+		"disabled":               {512, 0, 512},
+		"disabled without EDNS0": {0, 0, 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			if test.before > 0 {
+				q.SetEdns0(test.before, false)
+			}
+			setUDPSize(q, test.size)
+			if test.expected == 0 {
+				require.Empty(t, q.Extra)
+				return
+			}
+			require.Len(t, q.Extra, 1)
+			require.Equal(t, test.expected, q.IsEdns0().UDPSize())
+		})
+	}
 }
 
 func TestValidateResponseQuestion(t *testing.T) {

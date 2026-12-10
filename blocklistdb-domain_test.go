@@ -237,34 +237,16 @@ func TestDomainSubdomainDB(t *testing.T) {
 	}
 }
 
-func TestDomainSubdomainDBError(t *testing.T) {
-	tests := []struct {
-		name string
-	}{
-		{"sub.*.com"},
-		{"*domain.com"},
-	}
-	for _, test := range tests {
-		loader := NewStaticLoader([]string{test.name})
-		_, err := NewDomainSubdomainDB("testlist", loader)
-		require.Error(t, err)
-		_, err = NewDomainSubdomainCompactDB("testlist", loader)
-		require.Error(t, err)
-	}
-}
-
 func TestDomainDBError(t *testing.T) {
-	tests := []struct {
-		name string
-	}{
-		{"sub.*.com"},
-		{"*domain.com"},
-	}
-	for _, test := range tests {
-		loader := NewStaticLoader([]string{test.name})
+	for _, rule := range []string{"sub.*.com", "*domain.com"} {
+		loader := NewStaticLoader([]string{rule})
 		_, err := NewDomainDB("testlist", loader)
 		require.Error(t, err)
 		_, err = NewDomainCompactDB("testlist", loader)
+		require.Error(t, err)
+		_, err = NewDomainSubdomainDB("testlist", loader)
+		require.Error(t, err)
+		_, err = NewDomainSubdomainCompactDB("testlist", loader)
 		require.Error(t, err)
 	}
 }

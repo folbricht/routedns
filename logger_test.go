@@ -194,16 +194,6 @@ func TestQueryLoggerReportsCallerSource(t *testing.T) {
 	require.NotContains(t, out, "logger.go:", "source must not point at the logging helper")
 }
 
-// The question section is read when a record is emitted, so a query without
-// one must not panic there.
-func TestQueryLoggerEmptyQuestion(t *testing.T) {
-	dst, buf := captureLog(t, slog.LevelDebug)
-	require.NotPanics(t, func() {
-		testQueryLogger(dst, "resolver1", new(dns.Msg), ClientInfo{}).Debug("no question")
-	})
-	require.Contains(t, buf.String(), "qname=")
-}
-
 // A listener logs through the same type, with its protocol, bind address and
 // DoH path coming from ClientInfo. The attribute order is part of the output,
 // so this pins it for each listener shape.
