@@ -27,20 +27,10 @@ func padAnswer(q, a *dns.Msg) {
 		edns0a = a.IsEdns0()
 	}
 
-	// If the answer has padding, grab that and truncate it before re-calculating the length
-	var paddingOpt *dns.EDNS0_PADDING
-	for _, opt := range edns0a.Option {
-		if opt.Option() == dns.EDNS0PADDING {
-			paddingOpt = opt.(*dns.EDNS0_PADDING)
-			paddingOpt.Padding = nil
-		}
-	}
-
-	// Add the padding option if there isn't one already
-	if paddingOpt == nil {
-		paddingOpt = new(dns.EDNS0_PADDING)
-		edns0a.Option = append(edns0a.Option, paddingOpt)
-	}
+	// Replace any padding the answer already has
+	stripPadding(a)
+	paddingOpt := new(dns.EDNS0_PADDING)
+	edns0a.Option = append(edns0a.Option, paddingOpt)
 
 	// Calculate the desired padding length
 	len := a.Len()
@@ -64,20 +54,10 @@ func padQuery(q *dns.Msg) {
 		return
 	}
 
-	// If the query has padding, grab that and truncate it before re-calculating the length
-	var paddingOpt *dns.EDNS0_PADDING
-	for _, opt := range edns0q.Option {
-		if opt.Option() == dns.EDNS0PADDING {
-			paddingOpt = opt.(*dns.EDNS0_PADDING)
-			paddingOpt.Padding = nil
-		}
-	}
-
-	// Add the padding option if there isn't one already
-	if paddingOpt == nil {
-		paddingOpt = new(dns.EDNS0_PADDING)
-		edns0q.Option = append(edns0q.Option, paddingOpt)
-	}
+	// Replace any padding the query already has
+	stripPadding(q)
+	paddingOpt := new(dns.EDNS0_PADDING)
+	edns0q.Option = append(edns0q.Option, paddingOpt)
 
 	// Calculate the desired padding length
 	len := q.Len()
