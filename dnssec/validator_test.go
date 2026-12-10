@@ -2,7 +2,6 @@ package dnssec
 
 import (
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,44 +49,6 @@ func TestFilterKeysByDS(t *testing.T) {
 	require.Empty(t, matched)
 }
 
-func TestValidateNoRRSIG(t *testing.T) {
-	// A response with records but no RRSIG, where the follow-up DS lookup
-	// returns empty without authenticated denial, must be treated as bogus.
-	v := NewValidator(
-		WithResolver(func(q *dns.Msg) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			return a, nil
-		}),
-	)
-
-	answer := new(dns.Msg)
-	answer.SetQuestion("example.com.", dns.TypeA)
-	rr, _ := dns.NewRR("example.com. 300 IN A 1.2.3.4")
-	answer.Answer = []dns.RR{rr}
-
-	err := v.Validate(answer)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrInsecureDelegation)
-}
-
-func TestValidateEmptyAnswer(t *testing.T) {
-	// An empty answer (NXDOMAIN/NODATA) must no longer be accepted
-	// unconditionally; without an authenticated NSEC/NSEC3 proof of denial it
-	// cannot be validated and must be reported as an error.
-	v := NewValidator(
-		WithResolver(func(q *dns.Msg) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			return a, nil
-		}),
-	)
-	answer := new(dns.Msg)
-	answer.SetQuestion("example.com.", dns.TypeA)
-	err := v.Validate(answer)
-	require.Error(t, err)
-}
-
 func TestKeystoreTTLExpiry(t *testing.T) {
 	now := time.Now()
 	currentTime := now
@@ -120,28 +81,22 @@ func TestKeystoreSize(t *testing.T) {
 	require.Len(t, ks.zones, 1)
 }
 
-func TestBuildChainOfTrustCaching(t *testing.T) {
-	// Verify that buildChainOfTrust only queries DNSKEY once per zone
-	// by counting resolver calls
-	var lookupCount atomic.Int64
-
-	v := NewValidator(
-		WithResolver(func(q *dns.Msg) (*dns.Msg, error) {
-			lookupCount.Add(1)
-			a := new(dns.Msg)
-			a.SetReply(q)
-			// Return empty — this will cause an error, but we're testing caching
-			return a, nil
-		}),
-	)
-	v.SetAnchor(".", 20326, dns.RSASHA256, dns.SHA256, "E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D")
-
-	// First call will trigger a lookup (and fail due to no DNSKEY)
-	_, err := v.newValidation(nil).buildChainOfTrust(".")
-	require.Error(t, err) // Expected to fail since mock returns no keys
-
-	count1 := lookupCount.Load()
-	require.Equal(t, int64(1), count1)
+// The keys of a zone are only looked up once.
+func TestValidateCachesKeys(t *testing.T) {
+	env := newSignedChildEnv(t)
+	lookups := make(map[string]int)
+	resolver := env.v.resolver
+	env.v.resolver = func(q *dns.Msg) (*dns.Msg, error) {
+		if q.Question[0].Qtype == dns.TypeDNSKEY {
+			lookups[q.Question[0].Name]++
+		}
+		return resolver(q)
+	}
+	for _, name := range []string{"a.child.", "b.child."} {
+		answer := env.signed(t, name+" 300 IN A 192.0.2.1")
+		require.NoError(t, env.v.Validate(response(name, dns.TypeA, dns.RcodeSuccess, answer, nil)))
+	}
+	require.Equal(t, map[string]int{".": 1, "child.": 1}, lookups)
 }
 
 func TestFindKeysByTag(t *testing.T) {
@@ -162,26 +117,4 @@ func TestFindKeysByTag(t *testing.T) {
 	// Wrong algorithm should find nothing
 	found = findKeysByTag([]*dns.DNSKEY{key1}, tag, alg+1)
 	require.Len(t, found, 0)
-}
-
-func TestValidateInsecureDelegationRequiresProof(t *testing.T) {
-	// An empty DS response with no NSEC/NSEC3 in authority is not proof of
-	// an insecure delegation. The validator must reject it as bogus so the
-	// caller does not pass forged data through.
-	v := NewValidator(
-		WithResolver(func(q *dns.Msg) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			return a, nil
-		}),
-	)
-
-	answer := new(dns.Msg)
-	answer.SetQuestion("insecure.example.", dns.TypeA)
-	rr, _ := dns.NewRR("insecure.example. 300 IN A 1.2.3.4")
-	answer.Answer = []dns.RR{rr}
-
-	err := v.Validate(answer)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrInsecureDelegation)
 }

@@ -180,13 +180,10 @@ func TestLoadBalanceWeightClamp(t *testing.T) {
 	g.stats[1].rttEMA = float64((100 * time.Millisecond).Microseconds())
 	g.stats[1].count = 1
 
-	const picks = 20000
-	counts := pickCounts(g, []int{0, 1}, picks)
-
-	// With the clamp the weight ratio is at most ~100:1, so the slow resolver
-	// (plus exploration) should still receive a measurable share. Without the
-	// clamp the ratio would be ~100000:1 and this would be near zero.
-	require.Greater(t, counts[1], picks/1000,
+	// No exploration, and a pick from the top 0.5% of the total weight. That's
+	// the slow resolver with a weight ratio of 100:1, but not with 100000:1.
+	g.randFloat = func() float64 { return 0.995 }
+	require.Equal(t, 1, g.pick([]int{0, 1}),
 		"weight clamp should keep the slower resolver from being fully starved")
 }
 
@@ -205,6 +202,7 @@ func TestLoadBalanceFailoverMetric(t *testing.T) {
 	}
 
 	g := NewLoadBalance("test-lb-failover-metric", LoadBalanceOptions{}, r1, r2)
+	failovers := g.metrics.failover.Value()
 	g.randFloat = func() float64 { return 0 }
 
 	q := new(dns.Msg)
@@ -214,7 +212,7 @@ func TestLoadBalanceFailoverMetric(t *testing.T) {
 
 	// Two resolvers, both fail: every failure counts as a failover, matching
 	// FailRotate's semantics.
-	require.Equal(t, int64(2), g.metrics.failover.Value(),
+	require.Equal(t, failovers+2, g.metrics.failover.Value(),
 		"every failure should count as a failover, consistent with fail-rotate")
 }
 
@@ -229,6 +227,7 @@ func TestLoadBalanceSingleResolverFailoverMetric(t *testing.T) {
 	}
 
 	g := NewLoadBalance("test-lb-single-failover", LoadBalanceOptions{}, dead)
+	failovers := g.metrics.failover.Value()
 	g.randFloat = func() float64 { return 0 }
 
 	q := new(dns.Msg)
@@ -236,7 +235,7 @@ func TestLoadBalanceSingleResolverFailoverMetric(t *testing.T) {
 	_, err := g.Resolve(q, ci) //nolint:errcheck
 	require.Error(t, err)
 
-	require.Equal(t, int64(1), g.metrics.failover.Value(),
+	require.Equal(t, failovers+1, g.metrics.failover.Value(),
 		"a broken single-resolver group should still report a failover")
 }
 

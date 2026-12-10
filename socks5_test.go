@@ -172,9 +172,14 @@ func TestSocks5SockOptsDialer(t *testing.T) {
 	echo := startEchoTCPServer(t)
 	dial := socks5SockOptsDialer(SocketOptions{}, 2*time.Second)
 
-	for _, laddr := range []string{"", "127.0.0.1:0"} {
+	local, err := getLnAddress()
+	require.NoError(t, err)
+	for _, laddr := range []string{"", local} {
 		conn, err := dial("tcp", laddr, echo.Addr().String())
 		require.NoError(t, err, "laddr %q", laddr)
+		if laddr != "" {
+			assert.Equal(t, laddr, conn.LocalAddr().String())
+		}
 		_, err = conn.Write([]byte("ping"))
 		require.NoError(t, err)
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))

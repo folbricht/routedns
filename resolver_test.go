@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"errors"
+	"expvar"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -48,4 +49,13 @@ func (r *TestResolver) HitCount() int {
 
 func (r *TestResolver) SetFail(f bool) {
 	r.shouldFail = f
+}
+
+// metricValue returns the value of a counter in a metric, 0 if there's none yet. Metrics are
+// shared by everything with the same ID, so tests can only look at how they change.
+func metricValue(m *expvar.Map, key string) int64 {
+	if v, ok := m.Get(key).(*expvar.Int); ok {
+		return v.Value()
+	}
+	return 0
 }

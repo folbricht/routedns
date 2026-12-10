@@ -1,7 +1,10 @@
 package rdns
 
 import (
+	"crypto"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -62,33 +65,90 @@ func TestDNSSECValidatorSetsDoFlagExistingEDNS0(t *testing.T) {
 	require.True(t, edns0.Do())
 }
 
-func TestDNSSECValidatorServfailOnFailure(t *testing.T) {
-	// Upstream returns unsigned data for a domain with DS records
+// Responses are either authenticated, or from a zone that's known not to be signed, or
+// they're replaced with SERVFAIL. What upstream says about it doesn't count.
+func TestDNSSECValidator(t *testing.T) {
+	key := &dns.DNSKEY{
+		Hdr:       dns.RR_Header{Name: ".", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 300},
+		Flags:     dns.ZONE | dns.SEP,
+		Protocol:  3,
+		Algorithm: dns.ECDSAP256SHA256,
+	}
+	priv, err := key.Generate(256)
+	require.NoError(t, err)
+	parse := func(record string) dns.RR {
+		rr, err := dns.NewRR(record)
+		require.NoError(t, err)
+		return rr
+	}
+	signed := func(rr dns.RR) []dns.RR {
+		sig := &dns.RRSIG{
+			Hdr:        dns.RR_Header{Name: rr.Header().Name, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 300},
+			Algorithm:  key.Algorithm,
+			SignerName: ".",
+			KeyTag:     key.KeyTag(),
+			Inception:  uint32(time.Now().Add(-time.Hour).Unix()),
+			Expiration: uint32(time.Now().Add(time.Hour).Unix()),
+		}
+		require.NoError(t, sig.Sign(priv.(crypto.Signer), []dns.RR{rr}))
+		return []dns.RR{rr, sig}
+	}
+	forged := signed(parse("forged. 300 IN A 192.0.2.1"))
+	forged[0].(*dns.A).A = net.IP{198, 51, 100, 1}
+
+	answers := map[dns.Question][]dns.RR{
+		{Name: ".", Qtype: dns.TypeDNSKEY, Qclass: dns.ClassINET}:    signed(key),
+		{Name: "signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}:   signed(parse("signed. 300 IN A 192.0.2.1")),
+		{Name: "unsigned.", Qtype: dns.TypeA, Qclass: dns.ClassINET}: {parse("unsigned. 300 IN A 192.0.2.1")},
+		{Name: "forged.", Qtype: dns.TypeA, Qclass: dns.ClassINET}:   forged,
+		{Name: "stripped.", Qtype: dns.TypeA, Qclass: dns.ClassINET}: {parse("stripped. 300 IN A 192.0.2.1")},
+	}
+	noDS := dns.Question{Name: "unsigned.", Qtype: dns.TypeDS, Qclass: dns.ClassINET}
 	upstream := &TestResolver{
 		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 			a := new(dns.Msg)
 			a.SetReply(q)
-			if q.Question[0].Qtype == dns.TypeDS {
-				// Return DS records to indicate DNSSEC-signed zone
-				ds, _ := dns.NewRR("example.com. 3600 IN DS 12345 8 2 ABCD")
-				a.Answer = []dns.RR{ds}
-			} else if q.Question[0].Qtype == dns.TypeA {
-				// Return unsigned A record
-				rr, _ := dns.NewRR("example.com. 300 IN A 1.2.3.4")
-				a.Answer = []dns.RR{rr}
+			a.AuthenticatedData = true
+			a.Answer = answers[q.Question[0]]
+			if q.Question[0] == noDS {
+				a.Ns = signed(parse("unsigned. 300 IN NSEC v. NS RRSIG NSEC"))
 			}
-			return a, nil
+			return a.Copy(), nil
 		},
 	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
+	anchor := key.ToDS(dns.SHA256)
+	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{
+		TrustAnchors: []TrustAnchor{{
+			Owner:      ".",
+			KeyTag:     anchor.KeyTag,
+			Algorithm:  anchor.Algorithm,
+			DigestType: anchor.DigestType,
+			Digest:     anchor.Digest,
+		}},
+	})
 	require.NoError(t, err)
 
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Equal(t, dns.RcodeServerFailure, answer.Rcode)
+	tests := []struct {
+		name          string
+		rcode         int
+		authenticated bool
+	}{
+		{"signed.", dns.RcodeSuccess, true},
+		{"unsigned.", dns.RcodeSuccess, false},
+		{"forged.", dns.RcodeServerFailure, false},
+		{"stripped.", dns.RcodeServerFailure, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			q := new(dns.Msg)
+			q.SetQuestion(test.name, dns.TypeA)
+			a, err := v.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.rcode, a.Rcode)
+			require.Equal(t, test.authenticated, a.AuthenticatedData)
+			require.Equal(t, test.rcode == dns.RcodeSuccess, len(a.Answer) == 1)
+		})
+	}
 }
 
 func TestDNSSECValidatorLogOnlyMode(t *testing.T) {
@@ -134,33 +194,6 @@ func TestDNSSECValidatorPassthroughOnError(t *testing.T) {
 	q.SetQuestion("example.com.", dns.TypeA)
 	_, err = v.Resolve(q, ClientInfo{})
 	require.Error(t, err)
-}
-
-func TestDNSSECValidatorRejectsUnauthenticatedEmptyDS(t *testing.T) {
-	// Upstream returns unsigned data and an empty DS response with no
-	// NSEC/NSEC3 proof. This is indistinguishable from an on-path attacker
-	// stripping RRSIGs and must SERVFAIL rather than pass through.
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			if q.Question[0].Qtype == dns.TypeA {
-				rr, _ := dns.NewRR("insecure.example. 300 IN A 1.2.3.4")
-				a.Answer = []dns.RR{rr}
-			}
-			return a, nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("insecure.example.", dns.TypeA)
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Equal(t, dns.RcodeServerFailure, answer.Rcode)
-	require.Empty(t, answer.Answer)
 }
 
 func TestDNSSECValidatorString(t *testing.T) {
@@ -330,30 +363,6 @@ func TestDNSSECValidatorClearsDOInResponseOPT(t *testing.T) {
 	opt := answer.IsEdns0()
 	require.NotNil(t, opt, "OPT should be present when client sent EDNS0")
 	require.False(t, opt.Do(), "DO bit should be cleared in response")
-}
-
-func TestDNSSECValidatorADNotSetOnInsecureDelegation(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			if q.Question[0].Qtype == dns.TypeA {
-				rr, _ := dns.NewRR("insecure.example. 300 IN A 1.2.3.4")
-				a.Answer = []dns.RR{rr}
-			}
-			// DS lookup returns empty → insecure delegation
-			return a, nil
-		},
-	}
-
-	v, err := NewDNSSECValidator("test", upstream, DNSSECValidatorOptions{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("insecure.example.", dns.TypeA)
-	answer, err := v.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.False(t, answer.AuthenticatedData, "AD should not be set on insecure delegation")
 }
 
 func TestFilterDNSSECRR(t *testing.T) {

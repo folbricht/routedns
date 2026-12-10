@@ -86,20 +86,21 @@ func TestFailBackDrop(t *testing.T) {
 
 // Return SERVFAIL if all available resolvers return that
 func TestFailBackSERVFAILAll(t *testing.T) {
-	var ci ClientInfo
-	opt := StaticResolverOptions{
-		RCode: dns.RcodeServerFailure,
+	fail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return servfail(q), nil
 	}
-	r, err := NewStaticResolver("test-static", opt)
-	require.NoError(t, err)
+	r1 := &TestResolver{ResolveFunc: fail}
+	r2 := &TestResolver{ResolveFunc: fail}
 
-	g := NewFailBack("test-fb", FailBackOptions{ResetAfter: time.Second}, r, r)
+	g := NewFailBack("test-fb", FailBackOptions{ResetAfter: time.Second, ServfailError: true}, r1, r2)
 	q := new(dns.Msg)
 	q.SetQuestion("test.com.", dns.TypeA)
 
-	a, err := g.Resolve(q, ci)
+	a, err := g.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+	require.Equal(t, 1, r1.HitCount())
+	require.Equal(t, 1, r2.HitCount())
 }
 
 // Make sure that the ServfailError option triggers a failover

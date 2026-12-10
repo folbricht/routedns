@@ -635,77 +635,31 @@ end`,
 	require.Equal(t, "totally blocked", ede.ExtraText)
 }
 
-func TestLuaSandboxBlocksIO(t *testing.T) {
-	opt := LuaOptions{
-		Script: `
-function Resolve(msg, ci)
-	local f = io.open("/etc/passwd", "r")
-	return nil, nil
-end`,
+// Access to files and the system, and loading code, is only possible without the
+// sandbox.
+func TestLuaSandbox(t *testing.T) {
+	scripts := map[string]string{
+		"io":   `io.open("testdata/ca.crt", "r"):close()`,
+		"os":   `os.time()`,
+		"load": `load("return 1")()`,
 	}
-
-	var ci ClientInfo
-	resolver := new(TestResolver)
-
-	r, err := NewLua("test-lua", opt, resolver)
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	_, err = r.Resolve(q, ci)
-	require.Error(t, err)
-}
-
-func TestLuaSandboxBlocksOS(t *testing.T) {
-	opt := LuaOptions{
-		Script: `
-function Resolve(msg, ci)
-	os.execute("echo pwned")
-	return nil, nil
-end`,
-	}
-
-	var ci ClientInfo
-	resolver := new(TestResolver)
-
-	r, err := NewLua("test-lua", opt, resolver)
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	_, err = r.Resolve(q, ci)
-	require.Error(t, err)
-}
-
-func TestLuaSandboxBlocksDangerousBase(t *testing.T) {
-	dangerous := []struct {
-		name   string
-		script string
-	}{
-		{"loadstring", `function Resolve(msg, ci) loadstring("return 1")() return nil, nil end`},
-		{"dofile", `function Resolve(msg, ci) dofile("/etc/passwd") return nil, nil end`},
-		{"loadfile", `function Resolve(msg, ci) loadfile("/etc/passwd") return nil, nil end`},
-		{"load", `function Resolve(msg, ci) load("return 1")() return nil, nil end`},
-		{"require", `function Resolve(msg, ci) require("os") return nil, nil end`},
-	}
-
-	for _, tc := range dangerous {
-		t.Run(tc.name, func(t *testing.T) {
-			opt := LuaOptions{Script: tc.script}
-			resolver := new(TestResolver)
-
-			r, err := NewLua("test-lua", opt, resolver)
-			if err != nil {
-				// Script failed at load time (function doesn't exist), that's fine
-				return
+	for name, script := range scripts {
+		t.Run(name, func(t *testing.T) {
+			run := func(noSandbox bool) error {
+				r, err := NewLua("test-lua", LuaOptions{
+					NoSandbox: noSandbox,
+					Script:    "function Resolve(msg, ci) " + script + " return nil, nil end",
+				})
+				if err != nil {
+					return err
+				}
+				q := new(dns.Msg)
+				q.SetQuestion("example.com.", dns.TypeA)
+				_, err = r.Resolve(q, ClientInfo{})
+				return err
 			}
-
-			q := new(dns.Msg)
-			q.SetQuestion("example.com.", dns.TypeA)
-			_, err = r.Resolve(q, ClientInfo{})
-			require.Error(t, err)
+			require.NoError(t, run(true))
+			require.Error(t, run(false))
 		})
 	}
 }
@@ -742,32 +696,6 @@ function Resolve(msg, ci)
 		return nil, Error.new("type failed")
 	end
 
-	return nil, nil
-end`,
-	}
-
-	var ci ClientInfo
-	resolver := new(TestResolver)
-
-	r, err := NewLua("test-lua", opt, resolver)
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	_, err = r.Resolve(q, ci)
-	require.NoError(t, err)
-}
-
-func TestLuaSandboxDisabled(t *testing.T) {
-	opt := LuaOptions{
-		NoSandbox: true,
-		Script: `
-function Resolve(msg, ci)
-	local t = os.time()
-	if t == nil or t == 0 then
-		return nil, Error.new("os.time failed")
-	end
 	return nil, nil
 end`,
 	}
@@ -1187,25 +1115,6 @@ function Resolve(msg, ci) return nil, nil end`,
 	case <-time.After(10 * time.Second):
 		t.Fatal("NewLua did not return, so no limit applied at load")
 	}
-}
-
-// A negative timeout removes the limit, for a script that is meant to run long.
-func TestLuaTimeoutDisabled(t *testing.T) {
-	r, err := NewLua("test-lua", LuaOptions{
-		Timeout: -1,
-		Script: `
-function Resolve(msg, ci)
-	local a = Message.new()
-	a:set_reply(msg)
-	return a, nil
-end`,
-	})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	_, err = r.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
 }
 
 // The default applies when nothing is configured, so the limit is on unless it

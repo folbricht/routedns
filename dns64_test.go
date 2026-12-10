@@ -232,24 +232,6 @@ func TestDNS64SynthesizeMultiplePrefixes(t *testing.T) {
 	require.Equal(t, net.ParseIP("2001:db8:c000:0201::").To16(), a.Answer[1].(*dns.AAAA).AAAA.To16())
 }
 
-func TestDNS64NXDOMAIN(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetRcode(q, dns.RcodeNameError)
-			return a, nil
-		},
-	}
-	d, err := NewDNS64("test", upstream, DNS64Options{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("nonexistent.example.com.", dns.TypeAAAA)
-	a, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Equal(t, dns.RcodeNameError, a.Rcode)
-}
-
 func TestDNS64DefaultPrefix(t *testing.T) {
 	upstream := &TestResolver{
 		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
@@ -276,24 +258,6 @@ func TestDNS64DefaultPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, a.Answer, 1)
 	require.Equal(t, net.ParseIP("64:ff9b::a00:1").To16(), a.Answer[0].(*dns.AAAA).AAAA.To16())
-}
-
-func TestDNS64UpstreamError(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetRcode(q, dns.RcodeServerFailure)
-			return a, nil
-		},
-	}
-	d, err := NewDNS64("test", upstream, DNS64Options{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeAAAA)
-	a, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
 }
 
 func TestDNS64SynthesizeWithCNAME(t *testing.T) {
@@ -334,27 +298,48 @@ func TestDNS64SynthesizeWithCNAME(t *testing.T) {
 	require.Equal(t, dns.TypeAAAA, a.Answer[1].Header().Rrtype)
 }
 
-func TestDNS64PassthroughDNSSECDO(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			// Return empty AAAA — normally would trigger synthesis
-			return a, nil
-		},
+// AAAA responses are passed through, despite there being an A record that could be used, if
+// the client set the DO bit or the lookup failed.
+func TestDNS64PassthroughAAAA(t *testing.T) {
+	tests := map[string]struct {
+		rcode int
+		do    bool
+	}{
+		"dnssec":   {dns.RcodeSuccess, true},
+		"nxdomain": {dns.RcodeNameError, false},
+		"servfail": {dns.RcodeServerFailure, false},
 	}
-	d, err := NewDNS64("test", upstream, DNS64Options{})
-	require.NoError(t, err)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					a := new(dns.Msg)
+					if q.Question[0].Qtype == dns.TypeAAAA {
+						return a.SetRcode(q, test.rcode), nil
+					}
+					a.SetReply(q)
+					a.Answer = []dns.RR{
+						&dns.A{
+							Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+							A:   net.IP{1, 2, 3, 4},
+						},
+					}
+					return a, nil
+				},
+			}
+			d, err := NewDNS64("test", upstream, DNS64Options{})
+			require.NoError(t, err)
 
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeAAAA)
-	q.SetEdns0(4096, true) // Set DO bit
-
-	a, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	// Should pass through without synthesis — empty answer returned
-	require.Empty(t, a.Answer)
-	require.Equal(t, dns.TypeAAAA, a.Question[0].Qtype)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeAAAA)
+			q.SetEdns0(4096, test.do)
+			a, err := d.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.rcode, a.Rcode)
+			require.Empty(t, a.Answer)
+			require.Equal(t, 1, upstream.HitCount())
+		})
+	}
 }
 
 func TestDNS64AFallbackError(t *testing.T) {

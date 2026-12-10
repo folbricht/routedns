@@ -2,11 +2,15 @@ package rdns
 
 import (
 	"encoding/hex"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/cloudflare/odoh-go"
 	"github.com/miekg/dns"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,4 +76,43 @@ func TestODoHClientPadding(t *testing.T) {
 		require.Equal(t, q.Question, received.Question)
 	}
 	require.Equal(t, sizes[0], sizes[1])
+}
+
+// Responses have to be for the question that was asked.
+func TestODoHClientResponseQuestion(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+
+	for name, test := range responseQuestionTests {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				msg, err := odoh.UnmarshalDNSMessage(b)
+				assert.NoError(t, err)
+				_, responseContext, err := kp.DecryptQuery(msg)
+				assert.NoError(t, err)
+
+				a := new(dns.Msg)
+				a.Response = true
+				a.Question = test.question
+				packed, err := a.Pack()
+				assert.NoError(t, err)
+				encrypted, err := responseContext.EncryptResponse(odoh.CreateObliviousDNSResponse(packed, 0))
+				assert.NoError(t, err)
+				w.Header().Set("Content-Type", ODOH_CONTENT_TYPE)
+				_, _ = w.Write(encrypted.Marshal())
+			}))
+			defer srv.Close()
+
+			d, err := NewODoHClient("test-odoh", srv.URL+"/proxy", "https://target.example.com/dns-query",
+				hex.EncodeToString(configs.Marshal()), DoHClientOptions{})
+			require.NoError(t, err)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err = d.Resolve(q, ClientInfo{})
+			require.Equal(t, test.valid, err == nil)
+		})
+	}
 }
