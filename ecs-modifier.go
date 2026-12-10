@@ -79,6 +79,12 @@ func ECSModifierAdd(addr net.IP, prefix4, prefix6 uint8) ECSModifierFunc {
 			sourceIP = ci.SourceIP
 		}
 
+		// Internal or anonymous lookups (DNSSEC validation, prefetch, ODoH)
+		// carry no client IP, so there's nothing to add.
+		if sourceIP == nil {
+			return
+		}
+
 		var (
 			family uint16
 			mask   uint8
@@ -143,6 +149,8 @@ func ECSModifierAddIfMissing(addr net.IP, prefix4, prefix6 uint8) ECSModifierFun
 	}
 }
 
+// ECSModifierPrivacy limits the prefix length of ECS options. Shorter prefixes are kept, a
+// client can send 0 to opt out of ECS (RFC 7871 7.1.2).
 func ECSModifierPrivacy(prefix4, prefix6 uint8) ECSModifierFunc {
 	return func(id string, q *dns.Msg, ci ClientInfo) {
 		edns0 := q.IsEdns0()
@@ -164,14 +172,14 @@ func ECSModifierPrivacy(prefix4, prefix6 uint8) ECSModifierFunc {
 			switch ecs.Family {
 			case 1: // ip4
 				beforeAddr = ecs.Address.To4()
-				afterAddr = beforeAddr.Mask(net.CIDRMask(int(prefix4), 32))
+				ecs.SourceNetmask = min(ecs.SourceNetmask, prefix4)
+				afterAddr = beforeAddr.Mask(net.CIDRMask(int(ecs.SourceNetmask), 32))
 				ecs.Address = afterAddr
-				ecs.SourceNetmask = prefix4
 			case 2: // ip6
 				beforeAddr = ecs.Address
-				afterAddr = beforeAddr.Mask(net.CIDRMask(int(prefix6), 128))
+				ecs.SourceNetmask = min(ecs.SourceNetmask, prefix6)
+				afterAddr = beforeAddr.Mask(net.CIDRMask(int(ecs.SourceNetmask), 128))
 				ecs.Address = afterAddr
-				ecs.SourceNetmask = prefix6
 			}
 			hasECS = true
 		}
@@ -185,4 +193,21 @@ func ECSModifierPrivacy(prefix4, prefix6 uint8) ECSModifierFunc {
 				"ip6prefix", prefix6)
 		}
 	}
+}
+
+// ecsAddress returns the address in the ECS option of a query, nil if there is none. There
+// should be only one option (RFC 7871), but a forwarder could have added its own after one
+// sent by the client. The last one is used since the client's could be spoofed.
+func ecsAddress(q *dns.Msg) net.IP {
+	edns0 := q.IsEdns0()
+	if edns0 == nil {
+		return nil
+	}
+	var ip net.IP
+	for _, opt := range edns0.Option {
+		if ecs, ok := opt.(*dns.EDNS0_SUBNET); ok {
+			ip = ecs.Address
+		}
+	}
+	return ip
 }

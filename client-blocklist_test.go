@@ -66,6 +66,47 @@ func TestClientBlocklistMatch(t *testing.T) {
 	require.Equal(t, 1, r.HitCount())
 }
 
+// With use-ecs, the last ECS option is the one that counts. A client could have sent its own
+// ahead of the one added by a forwarder.
+func TestClientBlocklistECS(t *testing.T) {
+	db, err := NewCidrDB("testlist", NewStaticLoader([]string{"192.168.0.0/16"}))
+	require.NoError(t, err)
+
+	const blocked, allowed = "192.168.1.1", "10.0.0.1"
+	tests := map[string]struct {
+		clientIP string
+		ecs      []string
+		useECS   bool
+		refused  bool
+	}{
+		"blocked option":                  {allowed, []string{blocked}, true, true},
+		"allowed option":                  {blocked, []string{allowed}, true, false},
+		"allowed option, blocked by last": {allowed, []string{allowed, blocked}, true, true},
+		"blocked option, allowed by last": {allowed, []string{blocked, allowed}, true, false},
+		"no option":                       {blocked, nil, true, true},
+		"use-ecs disabled":                {allowed, []string{blocked}, false, false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			b, err := NewClientBlocklist("test-cb", &TestResolver{}, ClientBlocklistOptions{
+				BlocklistDB: db,
+				UseECS:      test.useECS,
+			})
+			require.NoError(t, err)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			q.SetEdns0(1232, false)
+			for _, ip := range test.ecs {
+				q.IsEdns0().Option = append(q.IsEdns0().Option, ecsOption(1, ip, 32))
+			}
+			a, err := b.Resolve(q, ClientInfo{SourceIP: net.ParseIP(test.clientIP)})
+			require.NoError(t, err)
+			require.Equal(t, test.refused, a.Rcode == dns.RcodeRefused)
+		})
+	}
+}
+
 // Concurrent queries while the refresh loop swaps and closes the
 // database. Run with -race to verify the matching is synchronized
 // with the swap.
