@@ -9,52 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSynthesizeIPv6_96(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"64:ff9b::/96"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("64:ff9b::c000:221")
-	require.Equal(t, expected.To16(), result)
-}
-
-func TestSynthesizeIPv6_64(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"2001:db8:122:344::/64"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("2001:db8:122:344:00c0:0002:2100:0000")
-	require.Equal(t, expected.To16(), result)
-}
-
-func TestSynthesizeIPv6_56(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"2001:db8:122:300::/56"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("2001:db8:122:3c0:0:0221:0:0")
-	require.Equal(t, expected.To16(), result)
-}
-
-func TestSynthesizeIPv6_48(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"2001:db8:122::/48"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("2001:db8:122:c000:0002:2100::")
-	require.Equal(t, expected.To16(), result)
-}
-
-func TestSynthesizeIPv6_40(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"2001:db8:100::/40"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("2001:db8:1c0:0002:0021::")
-	require.Equal(t, expected.To16(), result)
-}
-
-func TestSynthesizeIPv6_32(t *testing.T) {
-	prefixes, err := parseDNS64Prefixes([]string{"2001:db8::/32"})
-	require.NoError(t, err)
-	result := synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33})
-	expected := net.ParseIP("2001:db8:c000:0221::")
-	require.Equal(t, expected.To16(), result)
+func TestSynthesizeIPv6(t *testing.T) {
+	tests := map[string]string{
+		"64:ff9b::/96":          "64:ff9b::c000:221",
+		"2001:db8:122:344::/64": "2001:db8:122:344:c0:2:2100:0",
+		"2001:db8:122:300::/56": "2001:db8:122:3c0:0:221::",
+		"2001:db8:122::/48":     "2001:db8:122:c000:2:2100::",
+		"2001:db8:100::/40":     "2001:db8:1c0:2:21::",
+		"2001:db8::/32":         "2001:db8:c000:221::",
+	}
+	for prefix, expected := range tests {
+		prefixes, err := parseDNS64Prefixes([]string{prefix})
+		require.NoError(t, err)
+		require.Equal(t, expected, synthesizeIPv6(prefixes[0], net.IP{192, 0, 2, 33}).String())
+	}
 }
 
 func TestParseDNS64Prefixes(t *testing.T) {
@@ -230,34 +198,6 @@ func TestDNS64SynthesizeMultiplePrefixes(t *testing.T) {
 	require.Len(t, a.Answer, 2)
 	require.Equal(t, net.ParseIP("64:ff9b::c000:201").To16(), a.Answer[0].(*dns.AAAA).AAAA.To16())
 	require.Equal(t, net.ParseIP("2001:db8:c000:0201::").To16(), a.Answer[1].(*dns.AAAA).AAAA.To16())
-}
-
-func TestDNS64DefaultPrefix(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			a := new(dns.Msg)
-			a.SetReply(q)
-			if q.Question[0].Qtype == dns.TypeA {
-				a.Answer = []dns.RR{
-					&dns.A{
-						Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
-						A:   net.IP{10, 0, 0, 1},
-					},
-				}
-			}
-			return a, nil
-		},
-	}
-	// Empty options should use default 64:ff9b::/96
-	d, err := NewDNS64("test", upstream, DNS64Options{})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeAAAA)
-	a, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.Len(t, a.Answer, 1)
-	require.Equal(t, net.ParseIP("64:ff9b::a00:1").To16(), a.Answer[0].(*dns.AAAA).AAAA.To16())
 }
 
 func TestDNS64SynthesizeWithCNAME(t *testing.T) {

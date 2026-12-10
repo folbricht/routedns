@@ -34,34 +34,22 @@ func TestDoHClientSimpleGET(t *testing.T) {
 	require.NotEmpty(t, r.Answer)
 }
 
-func TestDoHTcpTransportIdleTimeoutDefault(t *testing.T) {
-	tr, err := dohTcpTransport(DoHClientOptions{})
-	require.NoError(t, err)
-	httpTransport := tr.(*http.Transport)
-	require.Equal(t, defaultDoHIdleTimeout, httpTransport.IdleConnTimeout)
-}
-
-func TestDoHTcpTransportIdleTimeoutConfigured(t *testing.T) {
-	tr, err := dohTcpTransport(DoHClientOptions{IdleTimeout: 2 * time.Minute})
-	require.NoError(t, err)
-	httpTransport := tr.(*http.Transport)
-	require.Equal(t, 2*time.Minute, httpTransport.IdleConnTimeout)
-}
-
-func TestDoHQuicTransportIdleTimeoutDefault(t *testing.T) {
-	tr, err := dohQuicTransport("https://example.com/dns-query", DoHClientOptions{})
-	require.NoError(t, err)
-	http3Transport := tr.(*http3.Transport)
-	// When not configured, MaxIdleTimeout should not be set (zero value)
-	// The quic-go library will use its own default
-	require.Equal(t, time.Duration(0), http3Transport.QUICConfig.MaxIdleTimeout)
-}
-
-func TestDoHQuicTransportIdleTimeoutConfigured(t *testing.T) {
-	tr, err := dohQuicTransport("https://example.com/dns-query", DoHClientOptions{IdleTimeout: 2 * time.Minute})
-	require.NoError(t, err)
-	http3Transport := tr.(*http3.Transport)
-	require.Equal(t, 2*time.Minute, http3Transport.QUICConfig.MaxIdleTimeout)
+func TestDoHTransportIdleTimeout(t *testing.T) {
+	tests := []struct {
+		option, tcp, quic time.Duration
+	}{
+		{0, defaultDoHIdleTimeout, 0}, // quic-go uses its own default
+		{2 * time.Minute, 2 * time.Minute, 2 * time.Minute},
+	}
+	for _, test := range tests {
+		opt := DoHClientOptions{IdleTimeout: test.option}
+		tcp, err := dohTcpTransport(opt)
+		require.NoError(t, err)
+		require.Equal(t, test.tcp, tcp.(*http.Transport).IdleConnTimeout)
+		quic, err := dohQuicTransport("https://example.com/dns-query", opt)
+		require.NoError(t, err)
+		require.Equal(t, test.quic, quic.(*http3.Transport).QUICConfig.MaxIdleTimeout)
+	}
 }
 
 func TestDoHClientIdleTimeoutNegative(t *testing.T) {

@@ -12,17 +12,19 @@ import (
 )
 
 // Every registered EDNS0 type, with the constructor call a script would write,
-// the option code it must report, and the fields it exposes with a value to
-// assign and read back.
+// the option code it must report, and the fields it exposes with the value they
+// get from the constructor and another to assign and read back.
 var luaEDNS0TestTypes = []struct {
 	name   string
 	new    string
 	option uint16
-	fields map[string]string // field name -> Lua expression, compared with ==
-	slice  string            // name of the field holding a table of numbers, if any
+	init   map[string]string // field name -> Lua expression, compared with ==
+	fields map[string]string
+	slice  string // name of the field holding a table of numbers, if any
 }{
 	{
 		name: "EDNS0_COOKIE", new: `EDNS0_COOKIE.new("24a5ac1a012345ff")`, option: dns.EDNS0COOKIE,
+		init:   map[string]string{"cookie": `"24a5ac1a012345ff"`},
 		fields: map[string]string{"cookie": `"aabb"`},
 	},
 	{
@@ -35,23 +37,28 @@ var luaEDNS0TestTypes = []struct {
 	},
 	{
 		name: "EDNS0_EDE", new: `EDNS0_EDE.new(15, "domain blocked")`, option: dns.EDNS0EDE,
+		init:   map[string]string{"infocode": "15", "extratext": `"domain blocked"`},
 		fields: map[string]string{"infocode": "16", "extratext": `"censored"`},
 	},
 	{
 		name: "EDNS0_ESU", new: `EDNS0_ESU.new("http://example.com")`, option: dns.EDNS0ESU,
+		init:   map[string]string{"uri": `"http://example.com"`},
 		fields: map[string]string{"uri": `"sip:example.com"`},
 	},
 	{
 		name: "EDNS0_EXPIRE", new: `EDNS0_EXPIRE.new(123)`, option: dns.EDNS0EXPIRE,
+		init:   map[string]string{"expire": "123"},
 		fields: map[string]string{"expire": "124"},
 	},
 	{
 		name: "EDNS0_LLQ", new: `EDNS0_LLQ.new(1, 16, 0, 1234, 4321)`, option: dns.EDNS0LLQ,
+		init:   map[string]string{"version": "1", "opcode": "16", "error": "0", "id": "1234", "leaselife": "4321"},
 		fields: map[string]string{"version": "2", "opcode": "17", "error": "3", "id": "99", "leaselife": "60"},
 	},
 	{
 		// LOCAL is the one type whose option code is the code it was given.
 		name: "EDNS0_LOCAL", new: `EDNS0_LOCAL.new(65001, "somedata")`, option: 65001,
+		init:   map[string]string{"code": "65001", "data": `"somedata"`},
 		fields: map[string]string{"code": "65001", "data": `"other"`},
 	},
 	{
@@ -61,22 +68,27 @@ var luaEDNS0TestTypes = []struct {
 	{
 		// NSID packs as hex, so the value has to be one.
 		name: "EDNS0_NSID", new: `EDNS0_NSID.new("abcd")`, option: dns.EDNS0NSID,
+		init:   map[string]string{"nsid": `"abcd"`},
 		fields: map[string]string{"nsid": `"beef"`},
 	},
 	{
 		name: "EDNS0_PADDING", new: `EDNS0_PADDING.new("somepadding")`, option: dns.EDNS0PADDING,
+		init:   map[string]string{"padding": `"somepadding"`},
 		fields: map[string]string{"padding": `"more"`},
 	},
 	{
 		name: "EDNS0_SUBNET", new: `EDNS0_SUBNET.new(1, 32, 0, "192.168.0.0")`, option: dns.EDNS0SUBNET,
+		init:   map[string]string{"family": "1", "sourcenetmask": "32", "sourcescope": "0", "address": `"192.168.0.0"`},
 		fields: map[string]string{"family": "2", "sourcenetmask": "24", "sourcescope": "1", "address": `"10.0.0.1"`},
 	},
 	{
 		name: "EDNS0_TCP_KEEPALIVE", new: `EDNS0_TCP_KEEPALIVE.new(1)`, option: dns.EDNS0TCPKEEPALIVE,
+		init:   map[string]string{"timeout": "1"},
 		fields: map[string]string{"timeout": "10"},
 	},
 	{
 		name: "EDNS0_UL", new: `EDNS0_UL.new(1, 2)`, option: dns.EDNS0UL,
+		init:   map[string]string{"lease": "1", "keylease": "2"},
 		fields: map[string]string{"lease": "10", "keylease": "20"},
 	},
 }
@@ -94,7 +106,8 @@ func TestLuaEDNS0OptionCode(t *testing.T) {
 	}
 }
 
-// Each field assigned through the metatable reads back as it was written.
+// Each field has the value given to the constructor, and one assigned through the
+// metatable reads back as it was written.
 func TestLuaEDNS0FieldRoundTrip(t *testing.T) {
 	for _, tt := range luaEDNS0TestTypes {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,10 +117,13 @@ func TestLuaEDNS0FieldRoundTrip(t *testing.T) {
 			for field, value := range tt.fields {
 				runLuaEDNS0Check(t, fmt.Sprintf(`
 	local e = %s
+	if e.%s ~= %s then
+		return nil, Error.new("%s not set by the constructor")
+	end
 	e.%s = %s
 	if e.%s ~= %s then
 		return nil, Error.new("%s did not round-trip")
-	end`, tt.new, field, value, field, value, field))
+	end`, tt.new, field, tt.init[field], field, field, value, field, value, field))
 			}
 		})
 	}

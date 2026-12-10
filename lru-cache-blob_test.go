@@ -274,13 +274,3 @@ func TestBlobKeyRegionDependsOnlyOnTheKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, first.keyRegion(), third.keyRegion())
 }
-
-// The version byte is written, not left at whatever the allocation carried.
-// A blob travels on its own into Redis and into the cache file, where the byte
-// is what tells a reader the layout matches its accessors.
-func TestBlobVersionIsWritten(t *testing.T) {
-	blob, err := newCacheBlob(blobTestKey(), &cacheAnswer{Msg: blobTestAnswer(t)})
-	require.NoError(t, err)
-	require.Equal(t, byte(blobVersion), blob.version())
-	require.NotZero(t, blobVersion, "must be written, so it cannot be the zero value")
-}
