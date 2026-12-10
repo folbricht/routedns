@@ -139,9 +139,7 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 			return
 		}
 
-		// Compress names in the response (RFC 1035 4.1.4). miekg/dns packs uncompressed
-		// by default, which can push an answer past 512 bytes for a client without EDNS0,
-		// or for one behind a forwarder that relays our answer as-is.
+		// Name servers must compress responses (RFC 1123 6.1.2.4)
 		a.Compress = true
 
 		// If the client asked via DoT and EDNS0 is enabled, the response should be padded for extra security.
@@ -159,7 +157,8 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 				maxSize = int(edns0.UDPSize())
 			}
 			a.Truncate(maxSize)
-			// Truncate turns compression off when the uncompressed message fits; keep it on.
+			// Truncate turns compression off if the message fits without it. Keep it on, a
+			// forwarder may relay the answer to a client with a smaller limit.
 			a.Compress = true
 		}
 

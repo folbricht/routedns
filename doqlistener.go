@@ -278,9 +278,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 		return
 	}
 
-	// Compress names in the response (RFC 1035 4.1.4). miekg/dns packs uncompressed
-	// by default, which can push an answer past 512 bytes for a client without EDNS0,
-	// or for one behind a forwarder that relays our answer as-is.
+	// Name servers must compress responses (RFC 1123 6.1.2.4)
 	a.Compress = true
 
 	p, bufPtr, err := packToPool(a)
