@@ -3,9 +3,12 @@ package rdns
 import (
 	"bytes"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	odoh "github.com/cloudflare/odoh-go"
@@ -29,6 +32,7 @@ func TestODoHListenerQuery(t *testing.T) {
 
 	metrics := l.doh.metrics
 	queries := metrics.query.Value()
+	responses := metricValue(metrics.response, "NOERROR")
 
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
@@ -37,7 +41,7 @@ func TestODoHListenerQuery(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, 1, upstream.HitCount())
 	require.Equal(t, queries+1, metrics.query.Value())
-	require.Equal(t, "1", metrics.response.Get("NOERROR").String())
+	require.Equal(t, responses+1, metricValue(metrics.response, "NOERROR"))
 }
 
 // Responses are padded, so answers of different sizes can't be told apart by
@@ -154,4 +158,117 @@ func obliviousRequest(t *testing.T, l *ODoHListener, q *dns.Msg) (*http.Request,
 	r := httptest.NewRequest(http.MethodPost, ODOH_QUERY_PATH, bytes.NewReader(encrypted.Marshal()))
 	r.Header.Set("Content-Type", ODOH_CONTENT_TYPE)
 	return r, queryContext
+}
+
+// The proxy only forwards valid requests, and only to names. Addresses, ports and
+// the like could be used to reach services that aren't ODoH targets.
+func TestODoHListenerProxyRequest(t *testing.T) {
+	tests := map[string]struct {
+		method, contentType, host, path string
+		status                          int
+	}{
+		"valid":                {"POST", ODOH_CONTENT_TYPE, "target.example.com", "/dns-query", http.StatusOK},
+		"method":               {"GET", ODOH_CONTENT_TYPE, "target.example.com", "/dns-query", http.StatusMethodNotAllowed},
+		"content type":         {"POST", DOH_CONTENT_TYPE, "target.example.com", "/dns-query", http.StatusBadRequest},
+		"no content type":      {"POST", "", "target.example.com", "/dns-query", http.StatusBadRequest},
+		"no host":              {"POST", ODOH_CONTENT_TYPE, "", "/dns-query", http.StatusBadRequest},
+		"ip4":                  {"POST", ODOH_CONTENT_TYPE, "127.0.0.1", "/dns-query", http.StatusBadRequest},
+		"ip6":                  {"POST", ODOH_CONTENT_TYPE, "[::1]", "/dns-query", http.StatusBadRequest},
+		"single label":         {"POST", ODOH_CONTENT_TYPE, "localhost", "/dns-query", http.StatusBadRequest},
+		"port":                 {"POST", ODOH_CONTENT_TYPE, "target.example.com:22", "/dns-query", http.StatusBadRequest},
+		"user":                 {"POST", ODOH_CONTENT_TYPE, "user@target.example.com", "/dns-query", http.StatusBadRequest},
+		"path in host":         {"POST", ODOH_CONTENT_TYPE, "target.example.com/a", "/dns-query", http.StatusBadRequest},
+		"newline in host":      {"POST", ODOH_CONTENT_TYPE, "target.example.com\n", "/dns-query", http.StatusBadRequest},
+		"long host":            {"POST", ODOH_CONTENT_TYPE, strings.Repeat("a.", 126) + "com", "/dns-query", http.StatusBadRequest},
+		"no path":              {"POST", ODOH_CONTENT_TYPE, "target.example.com", "", http.StatusBadRequest},
+		"relative path":        {"POST", ODOH_CONTENT_TYPE, "target.example.com", "dns-query", http.StatusBadRequest},
+		"path with parent dir": {"POST", ODOH_CONTENT_TYPE, "target.example.com", "/../dns-query", http.StatusBadRequest},
+		"long path":            {"POST", ODOH_CONTENT_TYPE, "target.example.com", "/" + strings.Repeat("a", 1024), http.StatusBadRequest},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var forwarded []string
+			l := newTestODoHProxy(t, func(r *http.Request) (*http.Response, error) {
+				b, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.Equal(t, "query", string(b))
+				require.Equal(t, http.MethodPost, r.Method)
+				require.Equal(t, ODOH_CONTENT_TYPE, r.Header.Get("Content-Type"))
+				forwarded = append(forwarded, r.URL.String())
+				return odohTargetResponse(http.StatusOK, ODOH_CONTENT_TYPE), nil
+			})
+			w := proxyObliviousQuery(l, test.method, test.contentType, test.host, test.path)
+			require.Equal(t, test.status, w.Code)
+			if test.status != http.StatusOK {
+				require.Empty(t, forwarded)
+				return
+			}
+			require.Equal(t, []string{"https://target.example.com/dns-query"}, forwarded)
+			require.Equal(t, ODOH_CONTENT_TYPE, w.Header().Get("Content-Type"))
+			require.Equal(t, "answer", w.Body.String())
+		})
+	}
+}
+
+// Only responses from ODoH targets make it back to the client. Redirects could lead
+// anywhere, so they aren't followed.
+func TestODoHListenerProxyResponse(t *testing.T) {
+	tests := map[string]struct {
+		contentType string
+		target      int // Status of the target
+		status      int // Status of the response to the client
+	}{
+		"content type": {"text/html", http.StatusOK, http.StatusBadGateway},
+		"failure":      {ODOH_CONTENT_TYPE, http.StatusUnauthorized, http.StatusUnauthorized},
+		"redirect":     {ODOH_CONTENT_TYPE, http.StatusTemporaryRedirect, http.StatusTemporaryRedirect},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var requests int
+			l := newTestODoHProxy(t, func(r *http.Request) (*http.Response, error) {
+				requests++
+				resp := odohTargetResponse(test.target, test.contentType)
+				resp.Header.Set("Location", "https://127.0.0.1/")
+				return resp, nil
+			})
+			w := proxyObliviousQuery(l, http.MethodPost, ODOH_CONTENT_TYPE, "target.example.com", "/dns-query")
+			require.Equal(t, test.status, w.Code)
+			require.NotContains(t, w.Body.String(), "answer")
+			require.Equal(t, 1, requests)
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// newTestODoHProxy returns a listener that sends requests to the given target.
+func newTestODoHProxy(t *testing.T, target roundTripFunc) *ODoHListener {
+	t.Helper()
+	l, err := NewODoHListener("test-odoh-proxy", ":8443", ODoHListenerOptions{
+		TLSConfig: new(tls.Config),
+		OdohMode:  "proxy",
+	}, new(TestResolver))
+	require.NoError(t, err)
+	l.proxyClient.Transport = target
+	return l
+}
+
+func odohTargetResponse(status int, contentType string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {contentType}},
+		Body:       io.NopCloser(strings.NewReader("answer")),
+	}
+}
+
+// Sends a query to the proxy handler, like a client would.
+func proxyObliviousQuery(l *ODoHListener, method, contentType, host, path string) *httptest.ResponseRecorder {
+	params := url.Values{"targethost": {host}, "targetpath": {path}}
+	r := httptest.NewRequest(method, ODOH_PROXY_PATH+"?"+params.Encode(), strings.NewReader("query"))
+	r.Header.Set("Content-Type", contentType)
+	w := httptest.NewRecorder()
+	l.ODoHproxyHandler(w, r)
+	return w
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"expvar"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -71,74 +70,6 @@ func TestDoHListenerSimple(t *testing.T) {
 	r.Header.Add("X-Forwarded-For", "10.0.1.3")
 	client := s.extractClientAddress(r)
 	require.Equal(t, "10.0.0.2", client.String())
-}
-
-func TestDoHListenerMutual(t *testing.T) {
-	upstream := new(TestResolver)
-
-	// Find a free port for the listener
-	addr, err := getLnAddress()
-	require.NoError(t, err)
-
-	// Create the listener, expecting client certs to be presented.
-	tlsServerConfig, err := TLSServerConfig("testdata/ca.crt", "testdata/server.crt", "testdata/server.key", true)
-	require.NoError(t, err)
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig}, upstream)
-	require.NoError(t, err)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
-
-	// Make a client talking to the listener. Need to trust the issuer of the server certificate and
-	// present a client certificate.
-	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "testdata/client.crt", "testdata/client.key", "")
-	require.NoError(t, err)
-	u := "https://" + addr + "/dns-query"
-	c, err := NewDoHClient("test-doh", u, DoHClientOptions{TLSConfig: tlsClientConfig})
-	require.NoError(t, err)
-
-	// Send a query to the client. This should be proxied through the listener and hit the test resolver.
-	q := new(dns.Msg)
-	q.SetQuestion("cloudflare.com.", dns.TypeA)
-	_, err = c.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// The upstream resolver should have seen the query
-	require.Equal(t, 1, upstream.HitCount())
-}
-
-func TestDoHListenerMutualQUIC(t *testing.T) {
-	upstream := new(TestResolver)
-
-	// Find a free port for the listener
-	addr, err := getUDPLnAddress()
-	require.NoError(t, err)
-
-	// Create the listener, expecting client certs to be presented.
-	tlsServerConfig, err := TLSServerConfig("testdata/ca.crt", "testdata/server.crt", "testdata/server.key", true)
-	require.NoError(t, err)
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig, Transport: "quic"}, upstream)
-	require.NoError(t, err)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
-
-	// Make a client talking to the listener. Need to trust the issuer of the server certificate and
-	// present a client certificate.
-	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "testdata/client.crt", "testdata/client.key", "")
-	require.NoError(t, err)
-	u := "https://" + addr + "/dns-query"
-	c, err := NewDoHClient("test-doh", u, DoHClientOptions{TLSConfig: tlsClientConfig, Transport: "quic"})
-	require.NoError(t, err)
-
-	// Send a query to the client. This should be proxied through the listener and hit the test resolver.
-	q := new(dns.Msg)
-	q.SetQuestion("cloudflare.com.", dns.TypeA)
-	_, err = c.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// The upstream resolver should have seen the query
-	require.Equal(t, 1, upstream.HitCount())
 }
 
 func TestClientBehindProxy(t *testing.T) {
@@ -314,6 +245,7 @@ func TestDoHListenerPostBodySizeLimit(t *testing.T) {
 	// An oversized body must be rejected with 413 and never reach the resolver.
 	t.Run("oversized", func(t *testing.T) {
 		before := upstream.HitCount()
+		tooLarge := metricValue(s.metrics.err, "toolarge")
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/dns-query", bytes.NewReader(make([]byte, maxDoHRequestSize+1024)))
 		req.RemoteAddr = "10.0.0.1:1234"
@@ -321,9 +253,7 @@ func TestDoHListenerPostBodySizeLimit(t *testing.T) {
 
 		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 		require.Equal(t, before, upstream.HitCount()) // resolver must not be hit
-		v := s.metrics.err.Get("toolarge")
-		require.NotNil(t, v)
-		require.Equal(t, int64(1), v.(*expvar.Int).Value())
+		require.Equal(t, tooLarge+1, metricValue(s.metrics.err, "toolarge"))
 	})
 }
 

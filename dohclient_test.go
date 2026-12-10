@@ -2,7 +2,6 @@ package rdns
 
 import (
 	"context"
-	"expvar"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -232,6 +232,7 @@ func TestDoHClientResponseSizeLimit(t *testing.T) {
 
 			d, err := NewDoHClient("test-doh-limit", srv.URL+"/dns-query", DoHClientOptions{Method: "POST"})
 			require.NoError(t, err)
+			tooLarge := metricValue(d.metrics.err, "toolarge")
 
 			a, err := d.Resolve(q, ClientInfo{})
 			switch {
@@ -241,12 +242,47 @@ func TestDoHClientResponseSizeLimit(t *testing.T) {
 			case tc.wantErr != nil:
 				require.ErrorIs(t, err, tc.wantErr)
 				// The oversized rejection must be reflected in the metrics.
-				v := d.metrics.err.Get("toolarge")
-				require.NotNil(t, v)
-				require.Equal(t, int64(1), v.(*expvar.Int).Value())
+				require.Equal(t, tooLarge+1, metricValue(d.metrics.err, "toolarge"))
 			default:
 				require.Error(t, err)
 			}
 		})
 	}
+}
+
+// Responses have to be for the question that was asked.
+func TestDoHClientResponseQuestion(t *testing.T) {
+	for name, test := range responseQuestionTests {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				a := new(dns.Msg)
+				a.Response = true
+				a.Question = test.question
+				b, err := a.Pack()
+				assert.NoError(t, err)
+				_, _ = w.Write(b)
+			}))
+			defer srv.Close()
+
+			d, err := NewDoHClient("test-doh", srv.URL+"/dns-query", DoHClientOptions{})
+			require.NoError(t, err)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err = d.Resolve(q, ClientInfo{})
+			require.Equal(t, test.valid, err == nil)
+		})
+	}
+}
+
+// Questions in responses to a query for "example.com. IN A".
+var responseQuestionTests = map[string]struct {
+	question []dns.Question
+	valid    bool
+}{
+	"same":        {[]dns.Question{{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}, true},
+	"other case":  {[]dns.Question{{Name: "EXAMPLE.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}, true},
+	"other name":  {[]dns.Question{{Name: "example.org.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}, false},
+	"other type":  {[]dns.Question{{Name: "example.com.", Qtype: dns.TypeAAAA, Qclass: dns.ClassINET}}, false},
+	"other class": {[]dns.Question{{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassCHAOS}}, false},
+	"none":        {nil, false},
 }

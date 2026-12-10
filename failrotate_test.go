@@ -99,18 +99,19 @@ func TestFailRotateDrop(t *testing.T) {
 
 // Return SERVFAIL if all available resolvers return that
 func TestFailRotateSERVFAILAll(t *testing.T) {
-	var ci ClientInfo
-	opt := StaticResolverOptions{
-		RCode: dns.RcodeServerFailure,
+	fail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return servfail(q), nil
 	}
-	r, err := NewStaticResolver("test-static", opt)
-	require.NoError(t, err)
+	r1 := &TestResolver{ResolveFunc: fail}
+	r2 := &TestResolver{ResolveFunc: fail}
 
-	g := NewFailRotate("test-rotate", FailRotateOptions{}, r, r)
+	g := NewFailRotate("test-rotate", FailRotateOptions{ServfailError: true}, r1, r2)
 	q := new(dns.Msg)
 	q.SetQuestion("test.com.", dns.TypeA)
 
-	a, err := g.Resolve(q, ci)
+	a, err := g.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+	require.Equal(t, 1, r1.HitCount())
+	require.Equal(t, 1, r2.HitCount())
 }

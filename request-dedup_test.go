@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"net"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -41,42 +42,57 @@ func TestRequestDedup(t *testing.T) {
 	})
 }
 
-func TestRequestDedupDOBitNotCoalesced(t *testing.T) {
+// Queries are only combined if they'd get the same answer.
+func TestRequestDedupKey(t *testing.T) {
+	query := func(modify func(q *dns.Msg)) *dns.Msg {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		modify(q)
+		return q
+	}
+	ecs := func(family uint16, ip string, mask uint8) *dns.Msg {
+		return query(func(q *dns.Msg) {
+			q.SetEdns0(4096, false)
+			q.IsEdns0().Option = []dns.EDNS0{
+				&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART},
+				&dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: mask, Address: net.ParseIP(ip)},
+			}
+		})
+	}
+	queries := []*dns.Msg{
+		query(func(q *dns.Msg) {}),
+		query(func(q *dns.Msg) { q.Question[0].Name = "example.org." }),
+		query(func(q *dns.Msg) { q.Question[0].Qtype = dns.TypeAAAA }),
+		query(func(q *dns.Msg) { q.Question[0].Qclass = dns.ClassCHAOS }),
+		query(func(q *dns.Msg) { q.CheckingDisabled = true }),
+		query(func(q *dns.Msg) { q.SetEdns0(4096, true) }),
+		ecs(1, "192.0.2.0", 24),
+		ecs(1, "192.0.2.0", 25),
+		ecs(1, "198.51.100.0", 24),
+		ecs(2, "2001:db8::", 64),
+		ecs(2, "2001:db8::", 65),
+		ecs(2, "2001:db8:1::", 64),
+		ecs(2, "2001:db8::1", 64),
+	}
+
 	synctest.Test(t, func(t *testing.T) {
-		var ci ClientInfo
 		r := &TestResolver{
 			ResolveFunc: func(q *dns.Msg, _ ClientInfo) (*dns.Msg, error) {
 				time.Sleep(time.Second)
-				a := new(dns.Msg)
-				a.SetReply(q)
-				return a, nil
+				return nil, nil
 			},
 		}
 		g := NewRequestDedup("test-dedup", r)
 
+		// Send all of them twice, at the same time
 		var wg sync.WaitGroup
-
-		// Query 1: DO=0
-		q1 := new(dns.Msg)
-		q1.SetQuestion("example.com.", dns.TypeA)
-		wg.Add(1)
-		go func() { defer wg.Done(); g.Resolve(q1, ci) }()
-		synctest.Wait() // q1 is now in-flight upstream
-
-		// Query 2: same name/type but DO=1 — must NOT coalesce with q1
-		q2 := new(dns.Msg)
-		q2.SetQuestion("example.com.", dns.TypeA)
-		q2.SetEdns0(4096, true)
-		wg.Add(1)
-		go func() { defer wg.Done(); g.Resolve(q2, ci) }()
-		synctest.Wait()
-
-		// Both queries must have reached the upstream resolver independently.
-		// If q2 had coalesced onto q1 it would be parked on req.done and the
-		// hit count would be 1.
-		require.Equal(t, 2, r.HitCount(), "DO=1 query was coalesced onto in-flight DO=0 query")
-
+		for range 2 {
+			for _, q := range queries {
+				wg.Go(func() { g.Resolve(q, ClientInfo{}) })
+			}
+		}
 		wg.Wait()
+		require.Equal(t, len(queries), r.HitCount())
 	})
 }
 

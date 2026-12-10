@@ -99,19 +99,12 @@ func TestFastestTCPNoGoroutineLeak(t *testing.T) {
 	waitForGoroutines(t, before, 2*time.Second)
 }
 
-// TestFastestTCPProbeCap verifies that responses with more A/AAAA records
-// than fastestTCPMaxProbes do not spawn an unbounded number of probe
-// goroutines and that the merge-back into the original answer does not
-// panic when the cap is hit.
+// Only the first fastestTCPMaxProbes records in a response are probed, the rest
+// is returned without.
 func TestFastestTCPProbeCap(t *testing.T) {
-	// Use a port that refuses connections so probes fail fast without
-	// needing a real listener; we only care that Resolve returns
-	// without panicking and without leaking goroutines.
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
-	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
-	port, _ := strconv.Atoi(portStr)
-	ln.Close() // closed listener -> dials get ECONNREFUSED
+	defer ln.Close()
 
 	const numRecords = fastestTCPMaxProbes + 20
 	upstream := &TestResolver{
@@ -128,9 +121,8 @@ func TestFastestTCPProbeCap(t *testing.T) {
 		},
 	}
 
-	r := NewFastestTCP("test-fastest", upstream, FastestTCPOptions{Port: port, WaitAll: true})
-
-	before := runtime.NumGoroutine()
+	port := ln.Addr().(*net.TCPAddr).Port
+	r := NewFastestTCP("test-fastest", upstream, FastestTCPOptions{Port: port, WaitAll: true, SuccessTTLMin: 60})
 
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
@@ -138,7 +130,23 @@ func TestFastestTCPProbeCap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, a.Answer, numRecords)
 
-	waitForGoroutines(t, before, 2*time.Second)
+	// All probes are done, the connections are waiting to be accepted
+	require.NoError(t, ln.SetDeadline(time.Now().Add(100*time.Millisecond)))
+	var probes int
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			break
+		}
+		c.Close()
+		probes++
+	}
+	require.Equal(t, fastestTCPMaxProbes, probes)
+
+	// The TTL is only updated in records that were probed
+	for i, rr := range a.Answer {
+		require.Equal(t, i < fastestTCPMaxProbes, rr.Header().Ttl == 60)
+	}
 }
 
 // A dropped query (nil response, nil error) must be passed through

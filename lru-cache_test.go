@@ -200,8 +200,8 @@ func TestLRUKeyString(t *testing.T) {
 		"mask":        query("example.com.", dns.TypeA, dns.ClassINET, false, false, "192.0.2.0", 16),
 		// A subnet and a name that could run into each other if the two were
 		// simply concatenated.
-		"run-on a":  query("com.", dns.TypeA, dns.ClassINET, false, false, "192.0.2.0", 24),
-		"run-on b":  query("0.com.", dns.TypeA, dns.ClassINET, false, false, "192.0.2.", 24),
+		"run-on a":  query("0example.com.", dns.TypeA, dns.ClassINET, false, false, "192.0.2.1", 32),
+		"run-on b":  query("example.com.", dns.TypeA, dns.ClassINET, false, false, "192.0.2.10", 32),
 		"long name": query(strings.Repeat("a.", 100)+"com.", dns.TypeA, dns.ClassINET, false, false, "", 0),
 	}
 
