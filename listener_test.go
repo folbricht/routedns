@@ -22,8 +22,8 @@ import (
 var plainProtocols = []string{"udp", "tcp"}
 var tlsProtocols = []string{"dot", "doh", "doh-quic", "doq", "dtls"}
 
-// startTestListener starts a listener and returns it with its address.
-func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualTLS bool, upstream Resolver) (Listener, string) {
+// startTestListener starts a listener and returns its address.
+func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualTLS bool, upstream Resolver) string {
 	t.Helper()
 	const ca, crt, key = "testdata/ca.crt", "testdata/server.crt", "testdata/server.key"
 	tlsConfig, err := TLSServerConfig(ca, crt, key, mutualTLS)
@@ -60,7 +60,7 @@ func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualT
 	require.NoError(t, err)
 	go s.Start()
 	t.Cleanup(func() { s.Stop() })
-	return s, addr
+	return addr
 }
 
 // newTestClient returns a client for a listener, with an optional client certificate.
@@ -112,7 +112,7 @@ func TestListenerMutualTLS(t *testing.T) {
 	for _, protocol := range tlsProtocols {
 		t.Run(protocol, func(t *testing.T) {
 			upstream := new(TestResolver)
-			_, addr := startTestListener(t, protocol, ListenOptions{}, true, upstream)
+			addr := startTestListener(t, protocol, ListenOptions{}, true, upstream)
 			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "testdata/client.crt", "testdata/client.key"))
 			hits := upstream.HitCount()
 
@@ -141,24 +141,22 @@ func TestListenerAllowedNet(t *testing.T) {
 	for _, protocol := range append(plainProtocols, tlsProtocols...) {
 		t.Run(protocol+" allowed", func(t *testing.T) {
 			opt := ListenOptions{AllowedNet: []*net.IPNet{other, local}}
-			_, addr := startTestListener(t, protocol, opt, false, new(TestResolver))
+			addr := startTestListener(t, protocol, opt, false, new(TestResolver))
 			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "", ""))
 		})
 		t.Run(protocol+" refused", func(t *testing.T) {
 			upstream := new(TestResolver)
 			opt := ListenOptions{AllowedNet: []*net.IPNet{other}}
-			s, addr := startTestListener(t, protocol, opt, false, upstream)
+			addr := startTestListener(t, protocol, opt, false, upstream)
 			c := newTestClient(t, protocol, addr, "", "")
 
-			// DoQ drops the connection rather than respond to queries
-			if doq, ok := s.(*DoQListener); ok {
-				drops := doq.metrics.drop.Value()
+			// DoQ closes the connection rather than respond to queries
+			if protocol == "doq" {
+				q := new(dns.Msg)
+				q.SetQuestion("example.com.", dns.TypeA)
 				require.EventuallyWithT(t, func(t *assert.CollectT) {
-					q := new(dns.Msg)
-					q.SetQuestion("example.com.", dns.TypeA)
 					_, err := c.Resolve(q, ClientInfo{})
-					require.Error(t, err)
-					require.Greater(t, doq.metrics.drop.Value(), drops)
+					require.ErrorContains(t, err, "(remote)")
 				}, 10*time.Second, 50*time.Millisecond)
 			} else {
 				requireRcode(t, dns.RcodeRefused, c)

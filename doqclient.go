@@ -21,6 +21,7 @@ import (
 const (
 	DOQNoError          = 0x00
 	DOQRequestCancelled = 0x03
+	DOQUnspecifiedError = 0x05
 )
 
 // DoQClient is a DNS-over-QUIC resolver.
