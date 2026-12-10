@@ -27,14 +27,15 @@ func TestRandom(t *testing.T) {
 	require.Equal(t, int64(2), g.metrics.available.Value())
 
 	// Break the first resolver. It gets deactivated on the first failure, which
-	// is one failover, and every subsequent query goes to the second one.
+	// is one failover, and every subsequent query goes to the second one. Send
+	// enough queries to be sure the first one is picked.
 	r1.SetFail(true)
 	before := r2.HitCount()
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 100; i++ {
 		_, err := g.Resolve(q, ci)
 		require.NoError(t, err)
 	}
-	require.Equal(t, before+10, r2.HitCount())
+	require.Equal(t, before+100, r2.HitCount())
 	require.Equal(t, int64(1), g.metrics.failover.Value())
 	require.Equal(t, int64(1), g.metrics.available.Value())
 
