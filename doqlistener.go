@@ -163,6 +163,7 @@ func (s *DoQListener) handleConnection(connection *quic.Conn) {
 	if !isAllowed(s.opt.AllowedNet, ci.SourceIP) {
 		log.Debug("rejecting incoming connection")
 		s.metrics.drop.Add(1)
+		_ = connection.CloseWithError(DOQUnspecifiedError, "")
 		return
 	}
 	log.Debug("accepting incoming connection")
