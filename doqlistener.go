@@ -282,7 +282,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	a.Compress = true
 
 	// Pad the response (RFC 9250 5.4)
-	padAnswer(q, a)
+	padAnswer(q, a, dns.MaxMsgSize)
 
 	p, bufPtr, err := packToPool(a)
 	if err != nil {

@@ -142,20 +142,26 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 		// Name servers must compress responses (RFC 1123 6.1.2.4)
 		a.Compress = true
 
+		// The size the client allows only applies to datagrams
+		datagram := protocol == "udp" || protocol == "dtls"
+		maxSize := dns.MaxMsgSize
+		if datagram {
+			maxSize = dns.MinMsgSize
+			if edns0 := req.IsEdns0(); edns0 != nil {
+				maxSize = int(edns0.UDPSize())
+			}
+		}
+
 		// If the client asked via DoT and EDNS0 is enabled, the response should be padded for extra security.
 		// See rfc7830 and rfc8467.
 		if protocol == "dot" || protocol == "dtls" {
-			padAnswer(req, a)
+			padAnswer(req, a, maxSize)
 		} else {
 			stripPadding(a)
 		}
 
 		// Check the response actually fits if the query was sent over UDP. If not, respond with TC flag.
-		if protocol == "udp" || protocol == "dtls" {
-			maxSize := dns.MinMsgSize
-			if edns0 := req.IsEdns0(); edns0 != nil {
-				maxSize = int(edns0.UDPSize())
-			}
+		if datagram {
 			a.Truncate(maxSize)
 			// Truncate turns compression off if the message fits without it. Keep it on, a
 			// forwarder may relay the answer to a client with a smaller limit.
