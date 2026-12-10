@@ -285,10 +285,7 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	defer putPackBuf(bufPtr)
 
-	// Pad the response (RFC 9230 6.1 and RFC 8467). ODoH has its own padding, which
-	// unlike the EDNS0 option is available for all queries.
-	padding := (ResponsePaddingBlockSize - len(p)%ResponsePaddingBlockSize) % ResponsePaddingBlockSize
-	response := odoh.CreateObliviousDNSResponse(p, uint16(padding))
+	response := odoh.CreateObliviousDNSResponse(p, odohPadLen(p, ResponsePaddingBlockSize))
 	obliviousResponse, err := responseContext.EncryptResponse(response)
 	if err != nil {
 		metrics.err.Add("encrypt", 1)

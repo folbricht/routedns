@@ -485,3 +485,23 @@ func TestDOQReplacedLimit(t *testing.T) {
 	replace(stale)
 	require.Eventually(t, func() bool { return first.Context().Err() != nil }, time.Second, 10*time.Millisecond)
 }
+
+// Queries with EDNS0 are padded.
+func TestDoQClientPadding(t *testing.T) {
+	size := make(chan int, 1)
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		size <- q.Len()
+		return q, nil
+	}}
+	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq-padding", startTestDoQListener(t, upstream), DoQClientOptions{TLSConfig: tlsConfig})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	q.SetEdns0(4096, false)
+	_, err = d.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, QueryPaddingBlockSize, <-size)
+}

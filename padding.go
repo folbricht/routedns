@@ -85,6 +85,12 @@ func padQuery(q *dns.Msg) {
 	paddingOpt.Padding = queryPadBuf[0:padLen]
 }
 
+// Returns the length of the padding for a packed query or response sent over ODoH. That has
+// padding of its own (RFC 9230 6.1) which, unlike the option, doesn't depend on EDNS0.
+func odohPadLen(msg []byte, blockSize int) uint16 {
+	return uint16((blockSize - len(msg)%blockSize) % blockSize)
+}
+
 // Remove padding from a query or response. Typically needed when sending a response that was received
 // via TLS over a plain connection.
 func stripPadding(m *dns.Msg) {

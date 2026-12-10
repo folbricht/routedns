@@ -48,3 +48,28 @@ func TestODoHClientLeavesQueryAlone(t *testing.T) {
 	require.Error(t, err, "the proxy is not listening, so the call has to fail")
 	require.Equal(t, ttl, opt.Hdr.Ttl, "packing wrote into the caller's OPT record")
 }
+
+// Queries are padded, and the target gets them back without the padding.
+func TestODoHClientPadding(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+	d, err := NewODoHClient("test-odoh", "", "https://target.example.com/dns-query", hex.EncodeToString(configs.Marshal()), DoHClientOptions{})
+	require.NoError(t, err)
+
+	var sizes []int
+	for _, name := range []string{"a.", "a.much.longer.name.example.com."} {
+		q := new(dns.Msg)
+		q.SetQuestion(name, dns.TypeA)
+		msg, _, err := d.buildTargetQuery(q)
+		require.NoError(t, err)
+		sizes = append(sizes, len(msg.Marshal()))
+
+		decrypted, _, err := kp.DecryptQuery(msg)
+		require.NoError(t, err)
+		received := new(dns.Msg)
+		require.NoError(t, received.Unpack(decrypted.Message()))
+		require.Equal(t, q.Question, received.Question)
+	}
+	require.Equal(t, sizes[0], sizes[1])
+}
