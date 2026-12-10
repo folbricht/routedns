@@ -2,7 +2,7 @@ package rdns
 
 import (
 	"math"
-	"math/rand"
+	"math/rand/v2"
 
 	"github.com/miekg/dns"
 )
@@ -122,11 +122,11 @@ func TTLSelectHighest(r *TTLModifier, a *dns.Msg) bool {
 func TTLSelectAverage(r *TTLModifier, a *dns.Msg) bool {
 	var (
 		modified bool
-		sum, n   int
+		sum, n   uint64
 	)
 	iterateOverAnswerRRHeader(a, func(h *dns.RR_Header) {
 		n++
-		sum += int(h.Ttl)
+		sum += uint64(h.Ttl)
 	})
 	if n == 0 {
 		// Avoid division by 0 for empty responses
@@ -188,10 +188,10 @@ func TTLSelectLast(r *TTLModifier, a *dns.Msg) bool {
 // TTLSelectRandom is a function for the TTL Modifier that sets the TTL
 // to a random value between ttl-min and ttl-max.
 func TTLSelectRandom(r *TTLModifier, a *dns.Msg) bool {
-	// Guard against ttl-max <= ttl-min, rand.Intn panics on values < 1
+	// Guard against ttl-max <= ttl-min, rand.Uint32N panics on 0
 	value := r.MinTTL
 	if r.MaxTTL > r.MinTTL {
-		value = r.MinTTL + uint32(rand.Intn(int(r.MaxTTL-r.MinTTL)))
+		value = r.MinTTL + rand.Uint32N(r.MaxTTL-r.MinTTL)
 	}
 	iterateOverAnswerRRHeader(a, func(h *dns.RR_Header) {
 		h.Ttl = value
