@@ -60,14 +60,8 @@ func (r *ClientBlocklist) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Use the ECS IP if one is available and useECS is set
 	if r.UseECS {
-		edns0 := q.IsEdns0()
-		if edns0 != nil {
-			for _, opt := range edns0.Option {
-				if ecs, ok := opt.(*dns.EDNS0_SUBNET); ok {
-					ip = ecs.Address
-					break
-				}
-			}
+		if ecsIP := ecsAddress(q); ecsIP != nil {
+			ip = ecsIP
 		}
 	}
 
