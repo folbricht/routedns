@@ -381,6 +381,11 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// Compress names in the response (RFC 1035 4.1.4). miekg/dns packs uncompressed
+	// by default, which can push an answer past 512 bytes for a client without EDNS0,
+	// or for one behind a forwarder that relays our answer as-is.
+	a.Compress = true
+
 	// Pad the packet according to rfc8467 and rfc7830
 	padAnswer(q, a)
 

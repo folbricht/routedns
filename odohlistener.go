@@ -272,6 +272,11 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	metrics.response.Add(rCode(a), 1)
 	// The buffer only has to last until the response is encrypted below, which
 	// copies what it is given.
+	// Compress names in the response (RFC 1035 4.1.4). miekg/dns packs uncompressed
+	// by default, which can push an answer past 512 bytes for a client without EDNS0,
+	// or for one behind a forwarder that relays our answer as-is.
+	a.Compress = true
+
 	p, bufPtr, err := packToPool(a)
 	if err != nil {
 		metrics.err.Add("pack", 1)
