@@ -3,6 +3,7 @@ package rdns
 import (
 	"errors"
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,10 +12,12 @@ import (
 
 // Random is a resolver group that randomly picks a resolver from its list
 // of resolvers. If one resolver fails, it is removed from the list of active
-// resolvers for a period of time and the query retried.
+// resolvers for a period of time and the query retried. With no active ones
+// left, it picks from all of them.
 type Random struct {
 	id        string
 	resolvers []Resolver
+	active    []Resolver
 	mu        sync.RWMutex
 	opt       RandomOptions
 	metrics   *failRouterMetrics
@@ -41,6 +44,7 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 	return &Random{
 		id:        id,
 		resolvers: resolvers,
+		active:    slices.Clone(resolvers),
 		opt:       opt,
 		metrics:   newFailRouterMetrics(id, len(resolvers)),
 	}
@@ -49,23 +53,31 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 // Resolve a DNS query using a random resolver.
 func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
+	var (
+		err   = errors.New("no resolvers in group")
+		a     *dns.Msg
+		tried []Resolver
+	)
 	for {
-		resolver := r.pick()
+		resolver := r.pick(tried)
 		if resolver == nil {
-			log.Warn("no active resolvers left")
-			return nil, errors.New("no active resolvers left")
+			return a, err
 		}
 
 		r.metrics.route.Add(resolver.String(), 1)
 		log.Debug("forwarding query to resolver", "resolver", resolver.String())
-		a, err := resolver.Resolve(q, ci)
+		a, err = resolver.Resolve(q, ci)
 		if err == nil && r.isSuccessResponse(a) { // Return immediately if successful
 			return a, err
 		}
 		log.Debug("resolver returned failure",
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
-		r.deactivate(resolver)
+		tried = append(tried, resolver)
+
+		if isResolverFailure(q, a, err) {
+			r.deactivate(resolver)
+		}
 	}
 }
 
@@ -73,14 +85,24 @@ func (r *Random) String() string {
 	return r.id
 }
 
-// Pick a random resolver from the list of active ones.
-func (r *Random) pick() Resolver {
+// Pick a random resolver from the list of active ones, or all if there are none, leaving out
+// those that have been tried already. Returns nil if there are no more.
+func (r *Random) pick(tried []Resolver) Resolver {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if len(r.resolvers) == 0 {
+	candidates := r.active
+	if len(candidates) == 0 {
+		candidates = r.resolvers
+	}
+	if len(tried) > 0 {
+		candidates = slices.DeleteFunc(slices.Clone(candidates), func(resolver Resolver) bool {
+			return slices.Contains(tried, resolver)
+		})
+	}
+	if len(candidates) == 0 {
 		return nil
 	}
-	return r.resolvers[rand.Intn(len(r.resolvers))]
+	return candidates[rand.Intn(len(candidates))]
 }
 
 // Remove the resolver from the list of active ones and schedule it to
@@ -88,8 +110,8 @@ func (r *Random) pick() Resolver {
 func (r *Random) deactivate(bad Resolver) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	filtered := make([]Resolver, 0, len(r.resolvers))
-	for _, resolver := range r.resolvers {
+	filtered := make([]Resolver, 0, len(r.active))
+	for _, resolver := range r.active {
 		if resolver == bad {
 			Log.Debug("de-activating resolver",
 				"id", r.id,
@@ -102,11 +124,11 @@ func (r *Random) deactivate(bad Resolver) {
 	}
 	// Another query may have deactivated the same resolver already, in which
 	// case the group did not move off a resolver here.
-	if len(filtered) == len(r.resolvers) {
+	if len(filtered) == len(r.active) {
 		return
 	}
 	r.metrics.failover.Add(1)
-	r.resolvers = filtered
+	r.active = filtered
 	r.metrics.available.Set(int64(len(filtered)))
 }
 
@@ -119,8 +141,8 @@ func (r *Random) reactivateLater(resolver Resolver) {
 		"id", r.id,
 		"resolver", resolver.String(),
 	)
-	r.resolvers = append(r.resolvers, resolver)
-	r.metrics.available.Set(int64(len(r.resolvers)))
+	r.active = append(r.active, resolver)
+	r.metrics.available.Set(int64(len(r.active)))
 }
 
 func (r *Random) isSuccessResponse(a *dns.Msg) bool {

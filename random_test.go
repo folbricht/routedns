@@ -47,3 +47,48 @@ func TestRandom(t *testing.T) {
 	require.Equal(t, failovers+2, g.metrics.failover.Value())
 	require.Equal(t, int64(0), g.metrics.available.Value())
 }
+
+// Queries that are refused are sent to the other resolvers, once each.
+func TestRandomRefused(t *testing.T) {
+	refuse := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return responseWithCode(q, dns.RcodeRefused), nil
+	}
+	r1 := &TestResolver{ResolveFunc: refuse}
+	r2 := &TestResolver{ResolveFunc: refuse}
+	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, r1, r2)
+	q := new(dns.Msg)
+	q.SetQuestion("test.com.", dns.TypeA)
+
+	a, err := g.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, dns.RcodeRefused, a.Rcode)
+	require.Equal(t, 1, r1.HitCount())
+	require.Equal(t, 1, r2.HitCount())
+	require.Len(t, g.active, 2)
+}
+
+// If all of the resolvers failed, they're still used.
+func TestRandomNoneActive(t *testing.T) {
+	r1 := new(TestResolver)
+	r2 := new(TestResolver)
+	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, r1, r2)
+	q := new(dns.Msg)
+	q.SetQuestion("test.com.", dns.TypeA)
+
+	r1.SetFail(true)
+	r2.SetFail(true)
+	for i := range 2 {
+		_, err := g.Resolve(q, ClientInfo{})
+		require.Error(t, err)
+		require.Empty(t, g.active)
+		require.Equal(t, i+1, r1.HitCount())
+		require.Equal(t, i+1, r2.HitCount())
+	}
+
+	r2.SetFail(false)
+	for range 10 {
+		_, err := g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+	}
+	require.Equal(t, 12, r2.HitCount())
+}

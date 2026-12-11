@@ -38,8 +38,7 @@ func TestFailBack(t *testing.T) {
 	// Fix the 1st resolver and wait for it to be active again
 	r1.SetFail(false)
 	require.Eventually(t, func() bool {
-		_, active := g.current(0)
-		return active == 0
+		return g.current() == 0
 	}, 5*time.Second, 10*time.Millisecond)
 
 	_, err = g.Resolve(q, ci)

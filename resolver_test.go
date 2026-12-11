@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -124,4 +125,83 @@ func TestIsSuccessResponse(t *testing.T) {
 
 	// The query was dropped
 	require.True(t, isSuccessResponse(nil, true, true))
+}
+
+// In all groups that retry failed queries with another resolver, only actual failures of a
+// resolver affect what it's used for after that.
+func TestResolverFailure(t *testing.T) {
+	// Each returns a function that's true as long as the first resolver isn't considered failed
+	groups := map[string]func(r ...Resolver) (Resolver, func() bool){
+		"fail-rotate": func(r ...Resolver) (Resolver, func() bool) {
+			g := NewFailRotate("test-failure", FailRotateOptions{ServfailError: true}, r...)
+			return g, func() bool { return g.current() == 0 }
+		},
+		"fail-back": func(r ...Resolver) (Resolver, func() bool) {
+			g := NewFailBack("test-failure", FailBackOptions{ServfailError: true, ResetAfter: time.Hour}, r...)
+			return g, func() bool { return g.current() == 0 }
+		},
+		"random": func(r ...Resolver) (Resolver, func() bool) {
+			g := NewRandom("test-failure", RandomOptions{ServfailError: true, ResetAfter: time.Hour}, r...)
+			g.active = g.active[:1] // Start with the first
+			return g, func() bool { return len(g.active) == 1 }
+		},
+		"load-balance": func(r ...Resolver) (Resolver, func() bool) {
+			g := NewLoadBalance("test-failure", LoadBalanceOptions{ServfailError: true}, r...)
+			g.randFloat = func() float64 { return 0 }
+			return g, func() bool { return g.stats[0].count == 0 }
+		},
+	}
+	tests := map[string]struct {
+		opcode int
+		rcode  int
+		err    error
+		failed bool
+	}{
+		"error":           {err: errors.New("failed"), failed: true},
+		"servfail":        {rcode: dns.RcodeServerFailure, failed: true},
+		"refused":         {rcode: dns.RcodeRefused},
+		"notimp":          {rcode: dns.RcodeNotImplemented},
+		"notify error":    {opcode: dns.OpcodeNotify, err: errors.New("failed")},
+		"notify servfail": {opcode: dns.OpcodeNotify, rcode: dns.RcodeServerFailure},
+		"notify refused":  {opcode: dns.OpcodeNotify, rcode: dns.RcodeRefused},
+	}
+	for group, newGroup := range groups {
+		for name, test := range tests {
+			t.Run(group+" "+name, func(t *testing.T) {
+				fail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					if test.err != nil {
+						return nil, test.err
+					}
+					return responseWithCode(q, test.rcode), nil
+				}
+				r1, r2 := &TestResolver{ResolveFunc: fail}, &TestResolver{}
+				g, healthy := newGroup(r1, r2)
+				q := new(dns.Msg)
+				q.SetQuestion("example.com.", dns.TypeA)
+				q.Opcode = test.opcode
+
+				a, err := g.Resolve(q, ClientInfo{})
+				require.Equal(t, !test.failed, healthy())
+				require.Equal(t, 1, r1.HitCount())
+				if group == "random" && !test.failed { // There's no other active one
+					require.Equal(t, test.err, err)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, dns.RcodeSuccess, a.Rcode)
+				require.Equal(t, 1, r2.HitCount())
+
+				// The next query only goes to the second if the first failed
+				if group == "fail-rotate" || group == "fail-back" {
+					hits := 2
+					if test.failed {
+						hits = 1
+					}
+					_, err := g.Resolve(q, ClientInfo{})
+					require.NoError(t, err)
+					require.Equal(t, hits, r1.HitCount())
+				}
+			})
+		}
+	}
 }

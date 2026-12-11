@@ -51,8 +51,10 @@ func (r *FailRotate) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		err error
 		a   *dns.Msg
 	)
-	for i := 0; i < len(r.resolvers); i++ {
-		resolver, active := r.current()
+	first := r.current()
+	for i := range r.resolvers {
+		n := (first + i) % len(r.resolvers)
+		resolver := r.resolvers[n]
 		log.Debug("forwarding query to resolver", "resolver", resolver.String())
 		r.metrics.route.Add(resolver.String(), 1)
 		a, err = resolver.Resolve(q, ci)
@@ -63,7 +65,9 @@ func (r *FailRotate) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
 
-		r.errorFrom(active)
+		if isResolverFailure(q, a, err) {
+			r.errorFrom(n)
+		}
 	}
 	return a, err
 }
@@ -72,11 +76,11 @@ func (r *FailRotate) String() string {
 	return r.id
 }
 
-// Thread-safe method to return the currently active resolver.
-func (r *FailRotate) current() (Resolver, int) {
+// Thread-safe method to return the index of the currently active resolver.
+func (r *FailRotate) current() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.resolvers[r.active], r.active
+	return r.active
 }
 
 // Fail over to the next available resolver after receiving an error from i (the active). We

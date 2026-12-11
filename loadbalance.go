@@ -136,6 +136,13 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		log.Debug("resolver returned failure",
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
+		remaining[pos] = remaining[len(remaining)-1]
+		remaining = remaining[:len(remaining)-1]
+
+		if !isResolverFailure(q, a, err) {
+			continue
+		}
+
 		// Count every failure as a failover to stay consistent with FailRotate
 		// (which increments on every failure, including the last/only resolver).
 		// This keeps routedns.router.<id>.failover comparable across groups and
@@ -149,9 +156,6 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 				"penalty", r.opt.FailurePenalty,
 			)
 		}
-
-		remaining[pos] = remaining[len(remaining)-1]
-		remaining = remaining[:len(remaining)-1]
 	}
 	if err == nil && a == nil {
 		err = errors.New("no active resolvers left")

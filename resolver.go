@@ -61,3 +61,15 @@ func isSuccessResponse(a *dns.Msg, servfailError, emptyError bool) bool {
 	}
 	return false
 }
+
+// isResolverFailure returns true if a query that wasn't successful means there's something
+// wrong with the resolver, and it should no longer be used for other queries. A resolver that
+// responds with REFUSED or NOTIMP could just not support what was asked for, like ANY. The same
+// goes for anything that isn't a regular query. If those counted, a client would be able to
+// take resolvers out of use for others.
+func isResolverFailure(q, a *dns.Msg, err error) bool {
+	if q.Opcode != dns.OpcodeQuery {
+		return false
+	}
+	return err != nil || (a.Rcode != dns.RcodeRefused && a.Rcode != dns.RcodeNotImplemented)
+}
