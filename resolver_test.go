@@ -5,6 +5,7 @@ import (
 	"expvar"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,8 +143,7 @@ func TestResolverFailure(t *testing.T) {
 		},
 		"random": func(r ...Resolver) (Resolver, func() bool) {
 			g := NewRandom("test-failure", RandomOptions{ServfailError: true, ResetAfter: time.Hour}, r...)
-			g.active = g.active[:1] // Start with the first
-			return g, func() bool { return len(g.active) == 1 }
+			return g, func() bool { return slices.Contains(g.resolvers, r[0]) }
 		},
 		"load-balance": func(r ...Resolver) (Resolver, func() bool) {
 			g := NewLoadBalance("test-failure", LoadBalanceOptions{ServfailError: true}, r...)
@@ -181,15 +181,14 @@ func TestResolverFailure(t *testing.T) {
 				q.Opcode = test.opcode
 
 				a, err := g.Resolve(q, ClientInfo{})
-				require.Equal(t, !test.failed, healthy())
-				require.Equal(t, 1, r1.HitCount())
-				if group == "random" && !test.failed { // There's no other active one
-					require.Equal(t, test.err, err)
-					return
+				for group == "random" && r1.HitCount() == 0 { // Could've picked the second
+					a, err = g.Resolve(q, ClientInfo{})
 				}
+				require.Equal(t, !test.failed, healthy())
 				require.NoError(t, err)
 				require.Equal(t, dns.RcodeSuccess, a.Rcode)
-				require.Equal(t, 1, r2.HitCount())
+				require.Equal(t, 1, r1.HitCount())
+				require.NotZero(t, r2.HitCount())
 
 				// The next query only goes to the second if the first failed
 				if group == "fail-rotate" || group == "fail-back" {

@@ -12,12 +12,11 @@ import (
 
 // Random is a resolver group that randomly picks a resolver from its list
 // of resolvers. If one resolver fails, it is removed from the list of active
-// resolvers for a period of time and the query retried. With no active ones
-// left, it picks from all of them.
+// resolvers for a period of time and the query retried. The last active one
+// is never removed.
 type Random struct {
 	id        string
 	resolvers []Resolver
-	active    []Resolver
 	mu        sync.RWMutex
 	opt       RandomOptions
 	metrics   *failRouterMetrics
@@ -44,7 +43,6 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 	return &Random{
 		id:        id,
 		resolvers: resolvers,
-		active:    slices.Clone(resolvers),
 		opt:       opt,
 		metrics:   newFailRouterMetrics(id, len(resolvers)),
 	}
@@ -54,13 +52,17 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
 	var (
-		err   = errors.New("no resolvers in group")
+		err   error
 		a     *dns.Msg
 		tried []Resolver
 	)
 	for {
 		resolver := r.pick(tried)
 		if resolver == nil {
+			if err == nil && (a == nil || isResolverFailure(q, a, err)) {
+				log.Warn("no active resolvers left")
+				return nil, errors.New("no active resolvers left")
+			}
 			return a, err
 		}
 
@@ -85,15 +87,12 @@ func (r *Random) String() string {
 	return r.id
 }
 
-// Pick a random resolver from the list of active ones, or all if there are none, leaving out
-// those that have been tried already. Returns nil if there are no more.
+// Pick a random resolver from the list of active ones that hasn't been tried yet. Returns nil
+// if there are none.
 func (r *Random) pick(tried []Resolver) Resolver {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	candidates := r.active
-	if len(candidates) == 0 {
-		candidates = r.resolvers
-	}
+	candidates := r.resolvers
 	if len(tried) > 0 {
 		candidates = slices.DeleteFunc(slices.Clone(candidates), func(resolver Resolver) bool {
 			return slices.Contains(tried, resolver)
@@ -110,25 +109,25 @@ func (r *Random) pick(tried []Resolver) Resolver {
 func (r *Random) deactivate(bad Resolver) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	filtered := make([]Resolver, 0, len(r.active))
-	for _, resolver := range r.active {
-		if resolver == bad {
-			Log.Debug("de-activating resolver",
-				"id", r.id,
-				"resolver", bad.String(),
-			)
-			go r.reactivateLater(bad)
-			continue
-		}
-		filtered = append(filtered, resolver)
-	}
+	filtered := slices.DeleteFunc(slices.Clone(r.resolvers), func(resolver Resolver) bool {
+		return resolver == bad
+	})
+	removed := len(r.resolvers) - len(filtered)
 	// Another query may have deactivated the same resolver already, in which
-	// case the group did not move off a resolver here.
-	if len(filtered) == len(r.active) {
+	// case the group did not move off a resolver here. And without any others
+	// it's better to keep trying this one than to fail every query.
+	if removed == 0 || len(filtered) == 0 {
 		return
 	}
+	Log.Debug("de-activating resolver",
+		"id", r.id,
+		"resolver", bad.String(),
+	)
+	for range removed { // Can be in the group more than once
+		go r.reactivateLater(bad)
+	}
 	r.metrics.failover.Add(1)
-	r.active = filtered
+	r.resolvers = filtered
 	r.metrics.available.Set(int64(len(filtered)))
 }
 
@@ -141,8 +140,8 @@ func (r *Random) reactivateLater(resolver Resolver) {
 		"id", r.id,
 		"resolver", resolver.String(),
 	)
-	r.active = append(r.active, resolver)
-	r.metrics.available.Set(int64(len(r.active)))
+	r.resolvers = append(r.resolvers, resolver)
+	r.metrics.available.Set(int64(len(r.resolvers)))
 }
 
 func (r *Random) isSuccessResponse(a *dns.Msg) bool {

@@ -1,7 +1,9 @@
 package rdns
 
 import (
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -40,12 +42,19 @@ func TestRandom(t *testing.T) {
 	require.Equal(t, failovers+1, g.metrics.failover.Value())
 	require.Equal(t, int64(1), g.metrics.available.Value())
 
-	// With both broken, the group runs out of resolvers and fails
+	// With both broken queries fail, but the last one stays active
 	r2.SetFail(true)
+	before = r1.HitCount()
 	_, err := g.Resolve(q, ci)
 	require.Error(t, err)
-	require.Equal(t, failovers+2, g.metrics.failover.Value())
-	require.Equal(t, int64(0), g.metrics.available.Value())
+	require.Equal(t, before, r1.HitCount())
+	require.Equal(t, failovers+1, g.metrics.failover.Value())
+	require.Equal(t, int64(1), g.metrics.available.Value())
+
+	// And can be used as soon as it works again
+	r2.SetFail(false)
+	_, err = g.Resolve(q, ci)
+	require.NoError(t, err)
 }
 
 // Queries that are refused are sent to the other resolvers, once each.
@@ -64,31 +73,48 @@ func TestRandomRefused(t *testing.T) {
 	require.Equal(t, dns.RcodeRefused, a.Rcode)
 	require.Equal(t, 1, r1.HitCount())
 	require.Equal(t, 1, r2.HitCount())
-	require.Len(t, g.active, 2)
+	require.Len(t, g.resolvers, 2)
 }
 
-// If all of the resolvers failed, they're still used.
-func TestRandomNoneActive(t *testing.T) {
-	r1 := new(TestResolver)
-	r2 := new(TestResolver)
-	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, r1, r2)
+// Responses that count as a failure are an error for the group as well if there are no other
+// resolvers, so a group in front of it can fail over.
+func TestRandomAllFail(t *testing.T) {
+	servfail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return responseWithCode(q, dns.RcodeServerFailure), nil
+	}
+	r1 := &TestResolver{ResolveFunc: servfail}
+	r2 := &TestResolver{ResolveFunc: servfail}
+	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour, ServfailError: true}, r1, r2)
 	q := new(dns.Msg)
 	q.SetQuestion("test.com.", dns.TypeA)
-
-	r1.SetFail(true)
-	r2.SetFail(true)
-	for i := range 2 {
+	for range 2 {
 		_, err := g.Resolve(q, ClientInfo{})
 		require.Error(t, err)
-		require.Empty(t, g.active)
-		require.Equal(t, i+1, r1.HitCount())
-		require.Equal(t, i+1, r2.HitCount())
 	}
+	require.Equal(t, 3, r1.HitCount()+r2.HitCount())
+}
 
-	r2.SetFail(false)
-	for range 10 {
-		_, err := g.Resolve(q, ClientInfo{})
-		require.NoError(t, err)
-	}
-	require.Equal(t, 12, r2.HitCount())
+// Resolvers can be in a group more than once, to be picked more often.
+func TestRandomReactivate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r1 := new(TestResolver)
+		r2 := new(TestResolver)
+		g := NewRandom("test-random", RandomOptions{ResetAfter: time.Minute}, r1, r1, r2)
+		failovers := g.metrics.failover.Value()
+		active := func() []Resolver {
+			g.mu.RLock()
+			defer g.mu.RUnlock()
+			return slices.Clone(g.resolvers)
+		}
+		g.deactivate(r1)
+		require.Equal(t, []Resolver{r2}, active())
+		g.deactivate(r1) // Already is
+		g.deactivate(r2) // The last one
+		require.Equal(t, failovers+1, g.metrics.failover.Value())
+		require.Equal(t, []Resolver{r2}, active())
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.ElementsMatch(t, []Resolver{r1, r1, r2}, active())
+	})
 }

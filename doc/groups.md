@@ -77,7 +77,7 @@ type = "fail-back"
 
 `type = "random"`
 
-This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried. If all of them have failed, the group keeps using all. Queries that are refused (REFUSED or NOTIMP) are retried with another resolver without deactivating any.
+This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried. The last active one is never deactivated. Queries that are refused (REFUSED or NOTIMP) are retried with another resolver without deactivating any.
 
 ### Configuration
 
