@@ -170,7 +170,7 @@ func TestSocks5SockOptsDialHooks(t *testing.T) {
 // be set in an unprivileged test, so this covers the dial/bind mechanics.
 func TestSocks5SockOptsDialer(t *testing.T) {
 	echo := startEchoTCPServer(t)
-	dial := socks5SockOptsDialer(SocketOptions{}, 2*time.Second)
+	dial := socks5SockOptsDialer(nil, SocketOptions{}, 2*time.Second)
 
 	local, err := getLnAddress()
 	require.NoError(t, err)

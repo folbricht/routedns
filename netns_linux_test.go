@@ -174,7 +174,7 @@ func TestDialHostInNetNS(t *testing.T) {
 			var conn net.Conn
 			err := RunInNetNS(ns, func() error {
 				var err error
-				conn, err = socks5SockOptsDialer(SocketOptions{}, time.Second)("tcp", "", address)
+				conn, err = socks5SockOptsDialer(ns, SocketOptions{}, 0)("tcp", "", address)
 				return err
 			})
 			return conn, err

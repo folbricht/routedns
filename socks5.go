@@ -76,17 +76,23 @@ func NewSocks5Dialer(addr string, opt Socks5DialerOptions) *Socks5Dialer {
 		// SO_BINDTODEVICE to affect routing, and post-connect application
 		// isn't possible anyway: the socks5 client conn doesn't expose the
 		// underlying descriptor.
-		client.DialTCP = socks5SockOptsDialer(opt.SocketOptions, opt.TCPTimeout)
-		client.DialUDP = socks5SockOptsDialer(opt.SocketOptions, opt.UDPTimeout)
+		client.DialTCP = socks5SockOptsDialer(opt.NetNS, opt.SocketOptions, opt.TCPTimeout)
+		client.DialUDP = socks5SockOptsDialer(opt.NetNS, opt.SocketOptions, opt.UDPTimeout)
 	}
 	return &Socks5Dialer{Client: client, opt: opt}
 }
 
 // socks5SockOptsDialer returns a dial hook mirroring the socks5 package's
 // default dialers, but applying the socket options at socket creation.
-func socks5SockOptsDialer(sockOpts SocketOptions, timeout time.Duration) func(network, laddr, raddr string) (net.Conn, error) {
+func socks5SockOptsDialer(ns *NetNS, sockOpts SocketOptions, timeout time.Duration) func(network, laddr, raddr string) (net.Conn, error) {
 	return func(network, laddr, raddr string) (net.Conn, error) {
-		nd := net.Dialer{Timeout: timeout, FallbackDelay: noFallbackDelay, Control: sockOpts.dialerControl()}
+		nd := net.Dialer{Timeout: timeout, Control: sockOpts.dialerControl()}
+		if ns.isSet() {
+			nd.FallbackDelay = noFallbackDelay
+			if nd.Timeout == 0 { // Don't get stuck on the first of several addresses
+				nd.Timeout = connectTimeout
+			}
+		}
 		if laddr != "" {
 			var err error
 			if strings.HasPrefix(network, "udp") {
