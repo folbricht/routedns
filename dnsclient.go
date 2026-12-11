@@ -99,6 +99,11 @@ func (d *DNSClient) String() string {
 	return d.id
 }
 
+// FallbackDelay for a net.Dialer that keeps it from connecting to IPv4 and IPv6 addresses
+// of a host at the same time. It uses other threads for that, which aren't in the network
+// namespace the calling one may be in.
+const noFallbackDelay = -1
+
 // GenericDNSClient is a workaround for dns.Client not supporting custom dialers
 // (only *net.Dialer) which prevents the use of proxies. It implements the same
 // Dial functionality, while supporting custom dialers.
@@ -127,7 +132,7 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 		// Resolve hostname to IP so selectLocalAddr can determine the address
 		// family. Use the resolved address for the dial to avoid double resolution.
 		address = resolveEndpointAddr(address)
-		nd := &net.Dialer{Timeout: d.Timeout, Control: d.SocketOptions.dialerControl()}
+		nd := &net.Dialer{Timeout: d.Timeout, FallbackDelay: noFallbackDelay, Control: d.SocketOptions.dialerControl()}
 		localAddr = selectLocalAddr(address, d.LocalAddr, d.LocalAddrV4, d.LocalAddrV6)
 		if localAddr != nil {
 			switch network {

@@ -86,7 +86,7 @@ func NewSocks5Dialer(addr string, opt Socks5DialerOptions) *Socks5Dialer {
 // default dialers, but applying the socket options at socket creation.
 func socks5SockOptsDialer(sockOpts SocketOptions, timeout time.Duration) func(network, laddr, raddr string) (net.Conn, error) {
 	return func(network, laddr, raddr string) (net.Conn, error) {
-		nd := net.Dialer{Timeout: timeout, Control: sockOpts.dialerControl()}
+		nd := net.Dialer{Timeout: timeout, FallbackDelay: noFallbackDelay, Control: sockOpts.dialerControl()}
 		if laddr != "" {
 			var err error
 			if strings.HasPrefix(network, "udp") {
