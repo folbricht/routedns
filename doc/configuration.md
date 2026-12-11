@@ -60,7 +60,7 @@ Everything between a listener and a resolver. All are defined as `[groups.NAME]`
 | `fail-back` | Failover that returns to the preferred resolver once it recovers. | [Failover](groups.md#fail-back-group) |
 | `fail-rotate` | Failover to the next resolver on error, staying there until it too fails. | [Failover](groups.md#fail-rotate-group) |
 | `fastest` | Send every query to all resolvers, use the fastest successful response. | [Failover](groups.md#fastest-group) |
-| `fastest-tcp` | TCP-probe the A/AAAA records in a response and answer with the fastest address. | [Caching](caching.md#fastest-tcp-probe) |
+| `fastest-tcp` | TCP-probe the A/AAAA records in a response and answer with the fastest address first. | [Caching](caching.md#fastest-tcp-probe) |
 | `load-balance` | Weighted random distribution across all resolvers, based on measured response time. | [Failover](groups.md#load-balance-group) |
 | `lua` | Custom query handling logic in a sandboxed Lua script. | [Scripting](scripting.md#lua) |
 | `prefetch` | Track frequently queried records and refresh them before they expire. | [Caching](caching.md#prefetch) |

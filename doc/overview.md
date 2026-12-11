@@ -74,7 +74,7 @@ routedns --check config.toml
 routedns --check example-config/split-config/*.toml
 ```
 
-Building the configuration is what validates it, so `--check` does the same work startup does, short of binding sockets and answering queries. That means it reads certificates and cache files, loads blocklists from their sources (including over HTTP), and connects to Redis. Problems that only appear at that point, such as an unreadable certificate or a blocklist URL that no longer resolves, are reported.
+Building the configuration is what validates it, so `--check` does the same work startup does, short of binding sockets and answering queries. That means it reads certificates and cache files, and loads blocklists from their sources (including over HTTP). Problems that only appear at that point, such as an unreadable certificate or a blocklist URL that no longer resolves, are reported.
 
 It does not bind any listener address and does not write the cache file, so it is safe to run against the configuration of an instance that is currently serving.
 

@@ -1,11 +1,14 @@
 package rdns
 
 import (
+	"context"
+	"errors"
 	"net"
 	"runtime"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -159,4 +162,162 @@ func TestFastestTCPDroppedQuery(t *testing.T) {
 	a, err := r.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
 	require.Nil(t, a)
+}
+
+func TestFastestTCPOrder(t *testing.T) {
+	const (
+		cname = "example.com. 10 IN CNAME a.example.com."
+		ip1   = "a.example.com. 10 IN A 192.0.2.1"
+		ip2   = "a.example.com. 10 IN A 192.0.2.2"
+		ip3   = "a.example.com. 10 IN A 192.0.2.3"
+		ip6a  = "a.example.com. 10 IN AAAA 2001:db8::1"
+		ip6b  = "a.example.com. 10 IN AAAA 2001:db8::2"
+	)
+	type probe struct {
+		after time.Duration
+		err   error
+	}
+	const ms = time.Millisecond
+	refused := errors.New("connection refused")
+
+	tests := map[string]struct {
+		opt    FastestTCPOptions
+		qtype  uint16
+		answer []string
+		probes map[string]probe // Expected ones
+		order  []int            // Indexes of the records in the answer, nil if it's not modified
+		time   time.Duration
+	}{
+		"fastest first": {
+			qtype:  dns.TypeA,
+			answer: []string{cname, ip1, ip2, ip3},
+			probes: map[string]probe{"192.0.2.1:443": {after: 30 * ms}, "192.0.2.2:443": {after: 20 * ms}, "192.0.2.3:443": {after: 10 * ms}},
+			order:  []int{0, 3, 1, 2},
+			time:   10 * ms,
+		},
+		"fastest already first": {
+			qtype:  dns.TypeA,
+			answer: []string{cname, ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: 10 * ms}, "192.0.2.2:443": {after: 20 * ms}},
+			order:  []int{0, 1, 2},
+			time:   10 * ms,
+		},
+		"wait for all": {
+			opt:    FastestTCPOptions{WaitAll: true},
+			qtype:  dns.TypeA,
+			answer: []string{cname, ip1, ip2, ip3},
+			probes: map[string]probe{"192.0.2.1:443": {after: 30 * ms}, "192.0.2.2:443": {after: 20 * ms}, "192.0.2.3:443": {after: 10 * ms}},
+			order:  []int{0, 3, 2, 1},
+			time:   30 * ms,
+		},
+		"ipv6, other port": {
+			opt:    FastestTCPOptions{Port: 80},
+			qtype:  dns.TypeAAAA,
+			answer: []string{ip6a, ip6b},
+			probes: map[string]probe{"[2001:db8::1]:80": {after: 20 * ms}, "[2001:db8::2]:80": {after: 10 * ms}},
+			order:  []int{1, 0},
+			time:   10 * ms,
+		},
+		"fastest fails": {
+			qtype:  dns.TypeA,
+			answer: []string{ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: 10 * ms, err: refused}, "192.0.2.2:443": {after: 20 * ms}},
+			time:   10 * ms,
+		},
+		"slower one fails": {
+			qtype:  dns.TypeA,
+			answer: []string{ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: 20 * ms, err: refused}, "192.0.2.2:443": {after: 10 * ms}},
+			order:  []int{1, 0},
+			time:   10 * ms,
+		},
+		"wait for all, one fails": {
+			opt:    FastestTCPOptions{WaitAll: true},
+			qtype:  dns.TypeA,
+			answer: []string{ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: 20 * ms, err: refused}, "192.0.2.2:443": {after: 10 * ms}},
+			time:   20 * ms,
+		},
+		"no response": {
+			qtype:  dns.TypeA,
+			answer: []string{ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: time.Hour}, "192.0.2.2:443": {after: time.Hour}},
+			time:   2 * time.Second,
+		},
+		"wait for all, one doesn't respond": {
+			opt:    FastestTCPOptions{WaitAll: true},
+			qtype:  dns.TypeA,
+			answer: []string{ip1, ip2},
+			probes: map[string]probe{"192.0.2.1:443": {after: time.Hour}, "192.0.2.2:443": {after: 10 * ms}},
+			time:   2 * time.Second,
+		},
+		"one address": {
+			qtype:  dns.TypeA,
+			answer: []string{cname, ip1},
+		},
+		"not a query for addresses": {
+			qtype:  dns.TypeHTTPS,
+			answer: []string{ip1, ip2},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				upstream := &TestResolver{
+					ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+						a := new(dns.Msg)
+						a.SetReply(q)
+						for _, s := range test.answer {
+							rr, err := dns.NewRR(s)
+							require.NoError(t, err)
+							a.Answer = append(a.Answer, rr)
+						}
+						return a, nil
+					},
+				}
+				test.opt.SuccessTTLMin = 60
+				r := NewFastestTCP("test-fastest", upstream, test.opt)
+				var probes atomic.Int32
+				r.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+					probes.Add(1)
+					p, ok := test.probes[address]
+					if !ok {
+						return nil, errors.New("unexpected address " + address)
+					}
+					select {
+					case <-time.After(p.after):
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					c, _ := net.Pipe()
+					return c, p.err
+				}
+
+				q := new(dns.Msg)
+				q.SetQuestion("example.com.", test.qtype)
+				start := time.Now()
+				a, err := r.Resolve(q, ClientInfo{})
+				require.NoError(t, err)
+				require.Equal(t, test.time, time.Since(start))
+				require.EqualValues(t, len(test.probes), probes.Load())
+
+				// The minimum TTL only applies to addresses, and only if they were probed successfully
+				var expected []dns.RR
+				for i := range test.answer {
+					ttl := uint32(10)
+					if test.order != nil {
+						i = test.order[i]
+						ttl = 60
+					}
+					rr, err := dns.NewRR(test.answer[i])
+					require.NoError(t, err)
+					if rr.Header().Rrtype == test.qtype {
+						rr.Header().Ttl = ttl
+					}
+					expected = append(expected, rr)
+				}
+				require.Equal(t, expected, a.Answer)
+			})
+		})
+	}
 }

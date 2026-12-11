@@ -25,6 +25,7 @@ type FastestTCP struct {
 	resolver Resolver
 	opt      FastestTCPOptions
 	port     string
+	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 var _ Resolver = &FastestTCP{}
@@ -56,6 +57,7 @@ func NewFastestTCP(id string, resolver Resolver, opt FastestTCPOptions) *Fastest
 		resolver: resolver,
 		opt:      opt,
 		port:     port,
+		dial:     new(net.Dialer).DialContext,
 	}
 }
 
@@ -136,9 +138,9 @@ func (r *FastestTCP) String() string {
 	return r.id
 }
 
-// Probes all IPs and returns only the RR with the fastest responding IP.
-// Waits for the first one that comes back. Returns an error if the fastest response
-// is an error.
+// Probes all IPs and returns the RRs with the fastest responding IP first, the rest in
+// their original order. Waits for the first one that comes back. Returns an error if the
+// fastest response is an error.
 func (r *FastestTCP) probeFastest(log queryLogger, rrs []dns.RR) ([]dns.RR, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -194,7 +196,6 @@ type tcpProbeResult struct {
 func (r *FastestTCP) probe(ctx context.Context, log queryLogger, rrs []dns.RR) <-chan tcpProbeResult {
 	resultCh := make(chan tcpProbeResult, len(rrs))
 	for _, rr := range rrs {
-		var d net.Dialer
 		go func(rr dns.RR) {
 			var network, ip string
 			switch record := rr.(type) {
@@ -209,7 +210,7 @@ func (r *FastestTCP) probe(ctx context.Context, log queryLogger, rrs []dns.RR) <
 			start := time.Now()
 			log.Debug("sending tcp probe",
 				"ip", ip)
-			c, err := d.DialContext(ctx, network, net.JoinHostPort(ip, r.port))
+			c, err := r.dial(ctx, network, net.JoinHostPort(ip, r.port))
 			if err != nil {
 				resultCh <- tcpProbeResult{err: err}
 				return

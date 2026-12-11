@@ -206,7 +206,7 @@ Example config files: [ttl-modifier.toml](../cmd/routedns/example-config/ttl-mod
 
 `type = "fastest-tcp"`
 
-The `fastest-tcp` element will first perform a lookup, then send TCP probes to all A or AAAA records in the response. It can then either return just the A/AAAA record for the fastest response, or all A/AAAA sorted by response time (fastest first). Since probing multiple servers can be slow, it is typically used behind a [cache](#cache) to avoid making too many probes repeatedly. Each instance can only probe one port and if different ports are to be probed depending on the query name, a router should be used in front of it as well.
+The `fastest-tcp` element will first perform a lookup, then send TCP probes to all A or AAAA records in the response. It can then either move the A/AAAA record with the fastest response to the front, or sort all of them by response time (fastest first). If the fastest probe fails, or any of them when sorting all, the response is returned unchanged. Since probing multiple servers can be slow, it is typically used behind a [cache](#cache) to avoid making too many probes repeatedly. Each instance can only probe one port and if different ports are to be probed depending on the query name, a router should be used in front of it as well.
 
 ### Configuration
 
@@ -216,7 +216,7 @@ Options:
 
 - `resolvers` - Array of upstream resolvers, only one is supported.
 - `port` - TCP port number to probe. Default: `443`.
-- `wait-all` - Instead of just returning the fastest response, wait for all probes and return them sorted by response time (fastest first). This will generally be slower as the slowest TCP probe determines the query response time. Default: `false`
+- `wait-all` - Instead of just moving the fastest to the front, wait for all probes and return the records sorted by response time (fastest first). This will generally be slower as the slowest TCP probe determines the query response time. Default: `false`
 - `success-ttl-min` - Minimum TTL of successful probes (in seconds). Default: 0. Similar to the `ttl-min` option of [TTL Modifier](#ttl-modifier). Typically used to cache the response for longer given how resource-intensive and slow probing can be.
 
 ### Examples
