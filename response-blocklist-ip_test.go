@@ -1,127 +1,234 @@
 package rdns
 
 import (
-	"net"
+	"errors"
 	"testing"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 )
 
-// answering builds a resolver that replies with the given addresses plus a
-// CNAME, which is the shape filtering has to leave alone.
-func answering(addrs ...string) Resolver {
-	return &testAnswerResolver{addrs: addrs}
+// Records in the sections of a response, in the format of a zone file.
+type testRecords struct {
+	answer, ns, extra []string
 }
 
-type testAnswerResolver struct{ addrs []string }
-
-func (r *testAnswerResolver) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-	a := new(dns.Msg)
-	a.SetReply(q)
-	a.Answer = append(a.Answer, &dns.CNAME{
-		Hdr:    dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60},
-		Target: "cdn.example.net.",
-	})
-	for _, s := range r.addrs {
-		ip := net.ParseIP(s)
-		if ip4 := ip.To4(); ip4 != nil {
-			a.Answer = append(a.Answer, &dns.A{
-				Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
-				A:   ip4,
-			})
-			continue
+func (r testRecords) resolver(t *testing.T, rcode int) *TestResolver {
+	t.Helper()
+	parse := func(records []string) []dns.RR {
+		var rrs []dns.RR
+		for _, s := range records {
+			rr, err := dns.NewRR("example.com. 60 IN " + s)
+			require.NoError(t, err)
+			rrs = append(rrs, rr)
 		}
-		a.Answer = append(a.Answer, &dns.AAAA{
-			Hdr:  dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60},
-			AAAA: ip,
-		})
+		return rrs
 	}
-	return a, nil
-}
-func (r *testAnswerResolver) String() string { return "test" }
-
-func filterResolver(t *testing.T, upstream Resolver, rules ...string) *ResponseBlocklistIP {
-	t.Helper()
-	db, err := NewCidrDB("testlist", NewStaticLoader(rules))
-	require.NoError(t, err)
-	r, err := NewResponseBlocklistIP("test-rbi", upstream, ResponseBlocklistIPOptions{
-		BlocklistDB: db, Filter: true,
-	})
-	require.NoError(t, err)
-	return r
+	answer, ns, extra := parse(r.answer), parse(r.ns), parse(r.extra)
+	return &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := responseWithCode(q, rcode)
+		a.Answer, a.Ns, a.Extra = answer, ns, extra
+		return a.Copy(), nil
+	}}
 }
 
-func ask(t *testing.T, r Resolver) *dns.Msg {
+func (r testRecords) require(t *testing.T, a *dns.Msg) {
 	t.Helper()
+	expected, err := r.resolver(t, a.Rcode).Resolve(a, ClientInfo{})
+	require.NoError(t, err)
+	a = a.Copy() // Same as in the resolver, so sections without records are equal
+	require.Equal(t, expected.Answer, a.Answer)
+	require.Equal(t, expected.Ns, a.Ns)
+	require.Equal(t, expected.Extra, a.Extra)
+}
+
+func testResponseQuery() *dns.Msg {
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
-	a, err := r.Resolve(q, ClientInfo{})
+	return q
+}
+
+func blockedTemplate(t *testing.T) *EDNS0EDETemplate {
+	t.Helper()
+	tpl, err := NewEDNS0EDETemplate(dns.ExtendedErrorCodeBlocked, "{{ .Blocklist }} {{ .BlocklistRule }}")
 	require.NoError(t, err)
-	return a
+	return tpl
+}
+
+// requireBlocked checks for an NXDOMAIN response with an extended error made by blockedTemplate.
+func requireBlocked(t *testing.T, text string, a *dns.Msg) {
+	t.Helper()
+	require.Equal(t, dns.RcodeNameError, a.Rcode)
+	require.Equal(t, testResponseQuery().Question, a.Question)
+	require.Empty(t, a.Answer)
+	require.Empty(t, a.Ns)
+	require.Len(t, a.Extra, 1)
+	require.Equal(t, []dns.EDNS0{&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeBlocked, ExtraText: text}}, a.IsEdns0().Option)
+}
+
+func TestResponseBlocklistIP(t *testing.T) {
+	db, err := NewCidrDB("testlist", NewStaticLoader([]string{"192.0.2.0/24", "2001:db8::/32"}))
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		records  testRecords
+		rcode    int
+		inverted bool
+		blocked  string // Rule, not blocked if empty
+	}{
+		"no match":     {records: testRecords{answer: []string{"A 198.51.100.1", "AAAA 2001:db9::1"}}},
+		"ip4":          {records: testRecords{answer: []string{"A 192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"ip6":          {records: testRecords{answer: []string{"AAAA 2001:db8::1"}}, blocked: "2001:db8::/32"},
+		"one of many":  {records: testRecords{answer: []string{"CNAME other.", "A 198.51.100.1", "A 192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"authority":    {records: testRecords{ns: []string{"A 192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"additional":   {records: testRecords{answer: []string{"MX 10 other."}, extra: []string{"A 192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"no addresses": {records: testRecords{answer: []string{"MX 10 other."}}},
+		"empty":        {},
+		"nxdomain":     {records: testRecords{extra: []string{"A 192.0.2.1"}}, rcode: dns.RcodeNameError},
+
+		"inverted, match":        {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1"}}},
+		"inverted, no match":     {inverted: true, records: testRecords{answer: []string{"A 198.51.100.1"}}, blocked: "none"},
+		"inverted, one of many":  {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1", "A 198.51.100.1"}}, blocked: "none"},
+		"inverted, no addresses": {inverted: true, records: testRecords{answer: []string{"MX 10 other."}}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			opt := ResponseBlocklistIPOptions{
+				BlocklistDB:      db,
+				Inverted:         test.inverted,
+				EDNS0EDETemplate: blockedTemplate(t),
+			}
+			upstream := test.records.resolver(t, test.rcode)
+			r, err := NewResponseBlocklistIP("test-rbi", upstream, opt)
+			require.NoError(t, err)
+			a, err := r.Resolve(testResponseQuery(), ClientInfo{})
+			require.NoError(t, err)
+			switch test.blocked {
+			case "":
+				require.Equal(t, test.rcode, a.Rcode)
+				test.records.require(t, a)
+			case "none":
+				requireBlocked(t, " ", a)
+			default:
+				requireBlocked(t, "testlist "+test.blocked, a)
+			}
+
+			// With an alternative resolver
+			alternative := testRecords{answer: []string{"A 203.0.113.1"}}
+			opt.BlocklistResolver = alternative.resolver(t, dns.RcodeSuccess)
+			r, err = NewResponseBlocklistIP("test-rbi", upstream, opt)
+			require.NoError(t, err)
+			a, err = r.Resolve(testResponseQuery(), ClientInfo{})
+			require.NoError(t, err)
+			if test.blocked == "" {
+				test.records.require(t, a)
+			} else {
+				alternative.require(t, a)
+			}
+		})
+	}
 }
 
 // Filtering keeps what does not match, in the order it arrived, and leaves
 // records that carry no address alone.
 func TestResponseBlocklistIPFilter(t *testing.T) {
-	t.Run("nothing matches", func(t *testing.T) {
-		a := ask(t, filterResolver(t, answering("1.1.1.1", "2.2.2.2"), "10.0.0.0/8"))
-		require.Len(t, a.Answer, 3)
-		require.Equal(t, "1.1.1.1", a.Answer[1].(*dns.A).A.String())
-		require.Equal(t, "2.2.2.2", a.Answer[2].(*dns.A).A.String())
-	})
+	db, err := NewCidrDB("testlist", NewStaticLoader([]string{"192.0.2.0/24", "2001:db8::/32"}))
+	require.NoError(t, err)
 
-	t.Run("the first one goes", func(t *testing.T) {
-		a := ask(t, filterResolver(t, answering("10.0.0.1", "2.2.2.2"), "10.0.0.0/8"))
-		require.Len(t, a.Answer, 2)
-		require.Equal(t, dns.TypeCNAME, a.Answer[0].Header().Rrtype, "a record with no address stays")
-		require.Equal(t, "2.2.2.2", a.Answer[1].(*dns.A).A.String())
-	})
+	const soa = "SOA ns. mbox. 1 2 3 4 5"
+	tests := map[string]struct {
+		inverted bool
+		in, out  testRecords
+		blocked  bool
+	}{
+		"no match": {
+			in:  testRecords{answer: []string{"CNAME other.", "A 198.51.100.1", "A 198.51.100.2"}},
+			out: testRecords{answer: []string{"CNAME other.", "A 198.51.100.1", "A 198.51.100.2"}},
+		},
+		"first": {
+			in:  testRecords{answer: []string{"A 192.0.2.1", "CNAME other.", "A 198.51.100.1"}},
+			out: testRecords{answer: []string{"CNAME other.", "A 198.51.100.1"}},
+		},
+		"middle": {
+			in:  testRecords{answer: []string{"A 198.51.100.1", "A 192.0.2.1", "A 198.51.100.2"}},
+			out: testRecords{answer: []string{"A 198.51.100.1", "A 198.51.100.2"}},
+		},
+		"last": {
+			in:  testRecords{answer: []string{"AAAA 2001:db9::1", "AAAA 2001:db8::1"}},
+			out: testRecords{answer: []string{"AAAA 2001:db9::1"}},
+		},
+		"all addresses": {
+			in:  testRecords{answer: []string{"CNAME other.", "A 192.0.2.1", "A 192.0.2.2"}},
+			out: testRecords{answer: []string{"CNAME other."}},
+		},
+		"everything": {
+			in:      testRecords{answer: []string{"A 192.0.2.1", "A 192.0.2.2"}},
+			blocked: true,
+		},
+		"other sections": {
+			in:  testRecords{answer: []string{"MX 10 other."}, ns: []string{"A 192.0.2.1", soa}, extra: []string{"A 192.0.2.1", "A 198.51.100.1"}},
+			out: testRecords{answer: []string{"MX 10 other."}, ns: []string{soa}, extra: []string{"A 198.51.100.1"}},
+		},
+		"no answer": {
+			in:  testRecords{ns: []string{soa}},
+			out: testRecords{ns: []string{soa}},
+		},
+		"inverted": {
+			inverted: true,
+			in:       testRecords{answer: []string{"CNAME other.", "A 192.0.2.1", "A 198.51.100.1"}},
+			out:      testRecords{answer: []string{"CNAME other.", "A 192.0.2.1"}},
+		},
+		"inverted, everything": {
+			inverted: true,
+			in:       testRecords{answer: []string{"A 198.51.100.1"}},
+			blocked:  true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			opt := ResponseBlocklistIPOptions{BlocklistDB: db, Filter: true, Inverted: test.inverted}
+			upstream := test.in.resolver(t, dns.RcodeSuccess)
+			r, err := NewResponseBlocklistIP("test-rbi", upstream, opt)
+			require.NoError(t, err)
+			a, err := r.Resolve(testResponseQuery(), ClientInfo{})
+			require.NoError(t, err)
+			test.out.require(t, a)
+			if test.blocked {
+				require.Equal(t, dns.RcodeNameError, a.Rcode)
+			} else {
+				require.Equal(t, dns.RcodeSuccess, a.Rcode)
+			}
 
-	t.Run("one in the middle goes", func(t *testing.T) {
-		a := ask(t, filterResolver(t, answering("1.1.1.1", "10.0.0.1", "2.2.2.2"), "10.0.0.0/8"))
-		require.Len(t, a.Answer, 3)
-		require.Equal(t, "1.1.1.1", a.Answer[1].(*dns.A).A.String())
-		require.Equal(t, "2.2.2.2", a.Answer[2].(*dns.A).A.String())
-	})
-
-	t.Run("the last one goes", func(t *testing.T) {
-		a := ask(t, filterResolver(t, answering("1.1.1.1", "10.0.0.1"), "10.0.0.0/8"))
-		require.Len(t, a.Answer, 2)
-		require.Equal(t, "1.1.1.1", a.Answer[1].(*dns.A).A.String())
-	})
-
-	t.Run("every address goes", func(t *testing.T) {
-		// Only the CNAME is left, which is not nothing, so the answer stands.
-		a := ask(t, filterResolver(t, answering("10.0.0.1", "10.0.0.2"), "10.0.0.0/8"))
-		require.Len(t, a.Answer, 1)
-		require.Equal(t, dns.TypeCNAME, a.Answer[0].Header().Rrtype)
-	})
-
-	t.Run("nothing is left", func(t *testing.T) {
-		db, err := NewCidrDB("testlist", NewStaticLoader([]string{"10.0.0.0/8"}))
-		require.NoError(t, err)
-		r, err := NewResponseBlocklistIP("test-rbi", &testAnswerResolver{addrs: []string{"10.0.0.1"}},
-			ResponseBlocklistIPOptions{BlocklistDB: db, Filter: true})
-		require.NoError(t, err)
-		// Strip the CNAME by asking the upstream for addresses only.
-		r.resolver = &testAddrOnlyResolver{addrs: []string{"10.0.0.1"}}
-		a := ask(t, r)
-		require.Equal(t, dns.RcodeNameError, a.Rcode, "an answer with everything filtered is NXDOMAIN")
-	})
-}
-
-type testAddrOnlyResolver struct{ addrs []string }
-
-func (r *testAddrOnlyResolver) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-	a := new(dns.Msg)
-	a.SetReply(q)
-	for _, s := range r.addrs {
-		a.Answer = append(a.Answer, &dns.A{
-			Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
-			A:   net.ParseIP(s).To4(),
+			// With an alternative resolver
+			alternative := testRecords{answer: []string{"A 203.0.113.1"}}
+			opt.BlocklistResolver = alternative.resolver(t, dns.RcodeSuccess)
+			r, err = NewResponseBlocklistIP("test-rbi", upstream, opt)
+			require.NoError(t, err)
+			a, err = r.Resolve(testResponseQuery(), ClientInfo{})
+			require.NoError(t, err)
+			if test.blocked {
+				alternative.require(t, a)
+			} else {
+				test.out.require(t, a)
+			}
 		})
 	}
-	return a, nil
 }
-func (r *testAddrOnlyResolver) String() string { return "test" }
+
+// There's nothing to check if the query failed or was dropped.
+func TestResponseBlocklistNoResponse(t *testing.T) {
+	for _, expected := range []error{nil, errors.New("failed")} {
+		upstream := &TestResolver{ResolveFunc: func(*dns.Msg, ClientInfo) (*dns.Msg, error) { return nil, expected }}
+		ip, err := NewResponseBlocklistIP("test-rbi", upstream, ResponseBlocklistIPOptions{})
+		require.NoError(t, err)
+		filter, err := NewResponseBlocklistIP("test-rbi", upstream, ResponseBlocklistIPOptions{Filter: true})
+		require.NoError(t, err)
+		name, err := NewResponseBlocklistName("test-rbn", upstream, ResponseBlocklistNameOptions{})
+		require.NoError(t, err)
+		for _, r := range []Resolver{ip, filter, name} {
+			a, err := r.Resolve(testResponseQuery(), ClientInfo{})
+			require.Nil(t, a)
+			require.Equal(t, expected, err)
+		}
+	}
+}

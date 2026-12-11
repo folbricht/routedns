@@ -61,12 +61,29 @@ func (r *ResponseBlocklistName) String() string {
 	return r.id
 }
 
-// Match the name against the blocklist while holding the lock to
+// Match a record against the blocklist while holding the lock to
 // synchronize with the refresh loop swapping the database.
-func (r *ResponseBlocklistName) match(msg *dns.Msg) (*BlocklistMatch, bool) {
+func (r *ResponseBlocklistName) match(msg *dns.Msg, name, text string) (*BlocklistMatch, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	_, _, match, ok := r.BlocklistDB.Match(msg)
+	return matchRecord(r.BlocklistDB, msg, name, text)
+}
+
+// Regular expressions match the text of a record, all other rules just the name in it.
+func matchRecord(db BlocklistDB, msg *dns.Msg, name, text string) (*BlocklistMatch, bool) {
+	msg.Question[0].Name = name
+	switch d := db.(type) {
+	case MultiDB:
+		for _, db := range d.dbs {
+			if match, ok := matchRecord(db, msg, name, text); ok {
+				return match, true
+			}
+		}
+		return nil, false
+	case *RegexpDB:
+		msg.Question[0].Name = text
+	}
+	_, _, match, ok := db.Match(msg)
 	return match, ok
 }
 
@@ -78,7 +95,7 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 	msg.Question = make([]dns.Question, 1)
 	for _, records := range [][]dns.RR{answer.Answer, answer.Ns, answer.Extra} {
 		for _, rr := range records {
-			var name string
+			var name, text string
 			switch r := rr.(type) {
 			case *dns.CNAME:
 				name = r.Target
@@ -91,18 +108,20 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 			case *dns.SRV:
 				name = r.Target
 			case *dns.HTTPS:
-				name = svcbString(&r.SVCB)
+				name, text = r.Target, svcbString(&r.SVCB)
 			case *dns.TXT:
 				name = strings.Join(r.Txt, " ")
 			case *dns.SVCB:
-				name = svcbString(r)
+				name, text = r.Target, svcbString(r)
 			case *dns.SOA:
 				name = r.Ns
 			default:
 				continue
 			}
-			msg.Question[0].Name = name
-			if rule, ok := r.match(msg); ok != r.Inverted {
+			if text == "" {
+				text = name
+			}
+			if rule, ok := r.match(msg, name, text); ok != r.Inverted {
 				log := logger(r.id, query, ci).With("rule", rule.GetRule())
 				if r.BlocklistResolver != nil {
 					log.Debug("blocklist match, forwarding to blocklist-resolver", "resolver", r.BlocklistResolver)
