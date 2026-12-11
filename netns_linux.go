@@ -55,8 +55,9 @@ func RunInNetNS(ns *NetNS, fn func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	// Save the current network namespace.
-	origNS, err := os.Open("/proc/self/ns/net")
+	// Save the current network namespace. Not from /proc/self, which is that of the
+	// main thread and could be in another namespace at this time.
+	origNS, err := os.Open("/proc/thread-self/ns/net")
 	if err != nil {
 		return fmt.Errorf("failed to open current netns: %w", err)
 	}

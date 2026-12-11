@@ -152,13 +152,9 @@ func TestWaitNetNSReadyDetectsDeletionWhileWaiting(t *testing.T) {
 }
 
 // The wait must complete promptly once the namespace is bind-mounted over the
-// placeholder. This is the exact sequence "ip netns add" performs. Requires
-// root.
+// placeholder. This is the exact sequence "ip netns add" performs.
 func TestWaitNetNSReadyOnMount(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("requires root to bind-mount a namespace")
-	}
-
+	ns := newTestNetNS(t)
 	placeholder := filepath.Join(t.TempDir(), "ns")
 	require.NoError(t, os.WriteFile(placeholder, nil, 0o000))
 
@@ -167,7 +163,7 @@ func TestWaitNetNSReadyOnMount(t *testing.T) {
 	errC := make(chan error, 1)
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		errC <- unix.Mount("/proc/self/ns/net", placeholder, "none", unix.MS_BIND, "")
+		errC <- unix.Mount(ns, placeholder, "none", unix.MS_BIND, "")
 	}()
 	defer unix.Unmount(placeholder, unix.MNT_DETACH) //nolint:errcheck
 
