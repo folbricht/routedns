@@ -3,6 +3,7 @@ package rdns
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -96,19 +97,17 @@ func (r *ResponseBlocklistIP) match(ip net.IP) (*BlocklistMatch, bool) {
 	return r.BlocklistDB.Match(ip)
 }
 
+// Returns true if an address should be removed or the response blocked because of it. The
+// match is nil if the blocklist is inverted.
+func (r *ResponseBlocklistIP) blocked(ip net.IP) (*BlocklistMatch, bool) {
+	match, ok := r.match(ip)
+	return match, ok != r.Inverted
+}
+
 func (r *ResponseBlocklistIP) blockIfMatch(query, answer *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	for _, records := range [][]dns.RR{answer.Answer, answer.Ns, answer.Extra} {
 		for _, rr := range records {
-			var ip net.IP
-			switch r := rr.(type) {
-			case *dns.A:
-				ip = r.A
-			case *dns.AAAA:
-				ip = r.AAAA
-			default:
-				continue
-			}
-			if match, ok := r.match(ip); ok != r.Inverted {
+			if ip, match, ok := r.blockedAddress(rr); ok {
 				log := logger(r.id, query, ci).With(
 					slog.String("list", match.GetList()),
 					slog.String("rule", match.GetRule()),
@@ -148,35 +147,62 @@ func (r *ResponseBlocklistIP) filterMatch(query, answer *dns.Msg, ci ClientInfo)
 	return answer, nil
 }
 
+// Returns the first address in a record that is blocked.
+func (r *ResponseBlocklistIP) blockedAddress(rr dns.RR) (net.IP, *BlocklistMatch, bool) {
+	switch rr := rr.(type) {
+	case *dns.A:
+		match, ok := r.blocked(rr.A)
+		return rr.A, match, ok
+	case *dns.AAAA:
+		match, ok := r.blocked(rr.AAAA)
+		return rr.AAAA, match, ok
+	case *dns.HTTPS:
+		return r.blockedHint(rr.Value)
+	case *dns.SVCB:
+		return r.blockedHint(rr.Value)
+	}
+	return nil, nil, false
+}
+
+// Returns the first address hint in the parameters of an SVCB (or HTTPS) record that is blocked.
+func (r *ResponseBlocklistIP) blockedHint(params []dns.SVCBKeyValue) (net.IP, *BlocklistMatch, bool) {
+	for _, param := range params {
+		for _, ip := range addressHints(param) {
+			if match, ok := r.blocked(ip); ok {
+				return ip, match, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
 func (r *ResponseBlocklistIP) filterRR(query *dns.Msg, ci ClientInfo, rrs []dns.RR) []dns.RR {
-	// Built only once a record is dropped, which for most responses is never.
+	// Built only once a record is changed, which for most responses is never.
 	var newRRs []dns.RR
 	for i, rr := range rrs {
-		var ip net.IP
-		switch r := rr.(type) {
-		case *dns.A:
-			ip = r.A
-		case *dns.AAAA:
-			ip = r.AAAA
-		default:
+		ip, match, ok := r.blockedAddress(rr)
+		if !ok {
 			if newRRs != nil {
 				newRRs = append(newRRs, rr)
 			}
 			continue
 		}
-		if match, ok := r.match(ip); ok != r.Inverted {
-			if newRRs == nil { // the first one to go, take what came before it
-				newRRs = make([]dns.RR, 0, len(rrs)-1)
-				newRRs = append(newRRs, rrs[:i]...)
-			}
-			logger(r.id, query, ci).Debug("filtering response",
-				slog.String("list", match.GetList()),
-				slog.String("rule", match.GetRule()),
-				slog.String("ip", ip.String()),
-			)
-			continue
+		logger(r.id, query, ci).Debug("filtering response",
+			slog.String("list", match.GetList()),
+			slog.String("rule", match.GetRule()),
+			slog.String("ip", ip.String()),
+		)
+		if newRRs == nil { // the first one to change, take what came before it
+			newRRs = make([]dns.RR, 0, len(rrs))
+			newRRs = append(newRRs, rrs[:i]...)
 		}
-		if newRRs != nil {
+		// Hints are optional, so the rest of the record stays
+		switch rr := dns.Copy(rr).(type) {
+		case *dns.HTTPS:
+			rr.Value = r.filterHints(rr.Value)
+			newRRs = append(newRRs, rr)
+		case *dns.SVCB:
+			rr.Value = r.filterHints(rr.Value)
 			newRRs = append(newRRs, rr)
 		}
 	}
@@ -184,4 +210,52 @@ func (r *ResponseBlocklistIP) filterRR(query *dns.Msg, ci ClientInfo, rrs []dns.
 		return rrs
 	}
 	return newRRs
+}
+
+// Returns the parameters of an SVCB (or HTTPS) record without the address hints that are blocked.
+func (r *ResponseBlocklistIP) filterHints(params []dns.SVCBKeyValue) []dns.SVCBKeyValue {
+	var removed []dns.SVCBKey
+	params = slices.DeleteFunc(params, func(param dns.SVCBKeyValue) bool {
+		var hint *[]net.IP
+		switch param := param.(type) {
+		case *dns.SVCBIPv4Hint:
+			hint = &param.Hint
+		case *dns.SVCBIPv6Hint:
+			hint = &param.Hint
+		default:
+			return false
+		}
+		*hint = slices.DeleteFunc(*hint, func(ip net.IP) bool {
+			_, ok := r.blocked(ip)
+			return ok
+		})
+		if len(*hint) > 0 {
+			return false
+		}
+		removed = append(removed, param.Key())
+		return true
+	})
+
+	// What's no longer there can't be mandatory
+	return slices.DeleteFunc(params, func(param dns.SVCBKeyValue) bool {
+		mandatory, ok := param.(*dns.SVCBMandatory)
+		if !ok {
+			return false
+		}
+		mandatory.Code = slices.DeleteFunc(mandatory.Code, func(key dns.SVCBKey) bool {
+			return slices.Contains(removed, key)
+		})
+		return len(mandatory.Code) == 0
+	})
+}
+
+// Returns the addresses in a parameter of an SVCB (or HTTPS) record, if it's a hint.
+func addressHints(param dns.SVCBKeyValue) []net.IP {
+	switch param := param.(type) {
+	case *dns.SVCBIPv4Hint:
+		return param.Hint
+	case *dns.SVCBIPv6Hint:
+		return param.Hint
+	}
+	return nil
 }
