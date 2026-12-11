@@ -82,3 +82,16 @@ func TestStaticResolverResponseIsolation(t *testing.T) {
 	require.Equal(t, "first.example.com.", a1.Answer[0].Header().Name)
 	require.Len(t, a1.Extra, len(opt.Extra)+1)
 }
+
+func TestStaticResolverInvalidRecord(t *testing.T) {
+	for _, record := range []string{"", " ", "; comment", "IN A not-an-address"} {
+		for _, opt := range []StaticResolverOptions{
+			{Answer: []string{record}},
+			{NS: []string{record}},
+			{Extra: []string{record}},
+		} {
+			_, err := NewStaticResolver("test-static", opt)
+			require.Error(t, err, "%+v", opt)
+		}
+	}
+}
