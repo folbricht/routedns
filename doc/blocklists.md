@@ -298,11 +298,11 @@ Example config files: [response-blocklist-ip.toml](../cmd/routedns/example-confi
 
 `type = "client-blocklist"`
 
-Client blocklists match the IP of the client instead of responses. By default, a client on the blocklist will receive a REFUSED, though other responses can be configured by combining it with a `static-responder`. The same options as with [response-blocklist-ip](#response-blocklist) are supported. This includes CIDR lists, static in configuration, on local disk or remote via HTTP. Also, geo location based blocklists are supported.
+Client blocklists match the IP of the client instead of responses. By default, a client on the blocklist will receive a REFUSED, though other responses can be configured by combining it with a `static-responder`. The same kinds of lists as with [response-blocklist-ip](#response-blocklist) are supported. This includes CIDR lists, static in configuration, on local disk or remote via HTTP. Also, geo location based blocklists are supported.
 
 ### Configuration
 
-The configuration options of client blocklists are very similar to that of [response blocklists](#response-blocklist) with the exception of the `filter` option.
+The configuration options of client blocklists are very similar to that of [response blocklists](#response-blocklist) with the exception of the `filter` and `edns0-ede` options.
 
 Client blocklists are instantiated with `type = "client-blocklist"`.
 
@@ -313,8 +313,9 @@ Options:
 - `blocklist-format` - The format the blocklist is provided in. Only used if `blocklist-source` is not provided. Values can be `cidr`, `location`, or `asn`. Defaults to `cidr`.
 - `blocklist-refresh` - Time interval (in seconds) in which external (remote or local) blocklists are reloaded. Optional.
 - `blocklist-source` - An array of blocklists, each with `format` and `source` and optionally `name`.
+- `inverted` - Inverts the behavior of the blocklist. If set to `true`, only clients that are on the blocklist are allowed and all others are blocked. Queries that don't have a client IP, like those received by an ODoH listener, are always allowed.
 - `location-db` - If location- or ASN-based IP blocking is used, this specifies the GeoIP data file to load. Optional. Defaults to `/usr/share/GeoIP/GeoLite2-City.mmdb` for `location` and `/usr/share/GeoIP/GeoLite2-ASN.mmdb` for `asn`.
-- `use-ecs` - If set to true, will use the IP address in the client's ECS record instead of the real IP. Can be used to simulate queries from other source IPs. The address should be set to the IP, not a subnet for this to work. Uses the last one if there are several ECS records, and the client's real IP if there are none.
+- `use-ecs` - If set to true, will use the IP address in the client's ECS record instead of the real IP. Can be used to simulate queries from other source IPs. The address should be set to the IP, not a subnet for this to work. Uses the last one if there are several ECS records, and the client's real IP if there are none or the address was left out (prefix length 0). Since clients can send any address, only use this if something in front of it, like another DNS server, sets the ECS record. Otherwise it's possible for clients to get around the blocklist, in particular if `inverted` is used to limit access.
 
 ### Examples
 
@@ -342,6 +343,19 @@ blocklist           = [
 
 [groups.drop-all]
 type = "drop"
+```
+
+Only allow clients from the local network, everyone else gets a REFUSED response.
+
+```toml
+[groups.local-clients]
+type                = "client-blocklist"
+resolvers           = ["cloudflare-dot"]
+inverted            = true
+blocklist           = [
+  '127.0.0.0/8',
+  '192.168.0.0/16',
+]
 ```
 
 Example config files: [client-blocklist.toml](../cmd/routedns/example-config/client-blocklist.toml), [client-blocklist-refused.toml](../cmd/routedns/example-config/client-blocklist-refused.toml), [client-blocklist-geo.toml](../cmd/routedns/example-config/client-blocklist-geo.toml)

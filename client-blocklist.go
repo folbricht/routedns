@@ -30,6 +30,9 @@ type ClientBlocklistOptions struct {
 	// Refresh period for the blocklist. Disabled if 0.
 	BlocklistRefresh time.Duration
 
+	// Inverted behavior, only allow clients that can be found on at least one list.
+	Inverted bool
+
 	// Use the provided ECS address instead of the real client IP if one was
 	// provided. This can be used to "test" blocklists by simulating different
 	// client IPs.
@@ -53,8 +56,8 @@ func NewClientBlocklist(id string, resolver Resolver, opt ClientBlocklistOptions
 }
 
 // Resolve a DNS query after checking the client's IP against a blocklist. Responds with
-// REFUSED if the client IP is on the blocklist, or sends the query to an alternative
-// resolver if one is configured.
+// REFUSED if the client IP is on the blocklist (or not on it if inverted), or sends the
+// query to an alternative resolver if one is configured.
 func (r *ClientBlocklist) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	ip := ci.SourceIP
 
@@ -73,19 +76,19 @@ func (r *ClientBlocklist) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		return r.resolver.Resolve(q, ci)
 	}
 
-	if match, ok := r.match(ip); ok {
+	if match, ok := r.match(ip); ok != r.Inverted {
 		log := Log.With(
 			slog.String("id", r.id),
 			slog.String("qname", qName(q)),
-			slog.String("list", match.List),
-			slog.String("rule", match.Rule),
+			slog.String("list", match.GetList()),
+			slog.String("rule", match.GetRule()),
 			slog.String("ip", ci.SourceIP.String()),
 		)
 		r.metrics.blocked.Add(1)
 		if r.BlocklistResolver != nil {
 			log.With(
 				slog.String("resolver", r.BlocklistResolver.String()),
-			).Debug("client on blocklist, forwarding to blocklist-resolver")
+			).Debug("blocking client, forwarding to blocklist-resolver")
 			return r.BlocklistResolver.Resolve(q, ci)
 		}
 		log.Debug("blocking client")

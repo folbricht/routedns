@@ -197,7 +197,8 @@ func ECSModifierPrivacy(prefix4, prefix6 uint8) ECSModifierFunc {
 
 // ecsAddress returns the address in the ECS option of a query, nil if there is none. There
 // should be only one option (RFC 7871), but a forwarder could have added its own after one
-// sent by the client. The last one is used since the client's could be spoofed.
+// sent by the client. The last one is used since the client's could be spoofed. A prefix
+// length of 0 means the client doesn't want its address to be used, so there is none.
 func ecsAddress(q *dns.Msg) net.IP {
 	edns0 := q.IsEdns0()
 	if edns0 == nil {
@@ -206,7 +207,10 @@ func ecsAddress(q *dns.Msg) net.IP {
 	var ip net.IP
 	for _, opt := range edns0.Option {
 		if ecs, ok := opt.(*dns.EDNS0_SUBNET); ok {
-			ip = ecs.Address
+			ip = nil
+			if ecs.SourceNetmask > 0 {
+				ip = ecs.Address
+			}
 		}
 	}
 	return ip
