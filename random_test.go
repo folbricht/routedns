@@ -40,10 +40,15 @@ func TestRandom(t *testing.T) {
 	require.Equal(t, failovers+1, g.metrics.failover.Value())
 	require.Equal(t, int64(1), g.metrics.available.Value())
 
-	// With both broken, the group runs out of resolvers and fails
+	// With both broken, queries fail but the last resolver stays active
 	r2.SetFail(true)
 	_, err := g.Resolve(q, ci)
 	require.Error(t, err)
-	require.Equal(t, failovers+2, g.metrics.failover.Value())
-	require.Equal(t, int64(0), g.metrics.available.Value())
+	require.Equal(t, failovers+1, g.metrics.failover.Value())
+	require.Equal(t, int64(1), g.metrics.available.Value())
+
+	// And is used as soon as it works again
+	r2.SetFail(false)
+	_, err = g.Resolve(q, ci)
+	require.NoError(t, err)
 }

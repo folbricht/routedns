@@ -77,7 +77,7 @@ type = "fail-back"
 
 `type = "random"`
 
-This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried.
+This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried. The last active one is never deactivated.
 
 ### Configuration
 

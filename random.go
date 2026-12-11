@@ -3,6 +3,7 @@ package rdns
 import (
 	"errors"
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,7 +66,10 @@ func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		log.Debug("resolver returned failure",
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
-		r.deactivate(resolver)
+		if !r.deactivate(resolver) {
+			log.Warn("no other active resolvers left")
+			return nil, errors.New("no other active resolvers left")
+		}
 	}
 }
 
@@ -84,10 +88,14 @@ func (r *Random) pick() Resolver {
 }
 
 // Remove the resolver from the list of active ones and schedule it to
-// come back in again later.
-func (r *Random) deactivate(bad Resolver) {
+// come back in again later. Returns false if it's the last active one, which
+// is kept since without it every query would fail.
+func (r *Random) deactivate(bad Resolver) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !slices.ContainsFunc(r.resolvers, func(resolver Resolver) bool { return resolver != bad }) {
+		return false
+	}
 	filtered := make([]Resolver, 0, len(r.resolvers))
 	for _, resolver := range r.resolvers {
 		if resolver == bad {
@@ -103,11 +111,12 @@ func (r *Random) deactivate(bad Resolver) {
 	// Another query may have deactivated the same resolver already, in which
 	// case the group did not move off a resolver here.
 	if len(filtered) == len(r.resolvers) {
-		return
+		return true
 	}
 	r.metrics.failover.Add(1)
 	r.resolvers = filtered
 	r.metrics.available.Set(int64(len(filtered)))
+	return true
 }
 
 // Bring back a failed resolver after some time.
