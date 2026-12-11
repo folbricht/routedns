@@ -136,18 +136,20 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		log.Debug("resolver returned failure",
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
-		// Count every failure as a failover to stay consistent with FailRotate
-		// (which increments on every failure, including the last/only resolver).
-		// This keeps routedns.router.<id>.failover comparable across groups and
-		// preserves the signal for a completely broken single-resolver group.
-		r.metrics.failover.Add(1)
-		penalized := r.updateOnFailure(idx, elapsed)
-		if penalized {
-			Log.Debug("penalizing resolver",
-				"id", r.id,
-				"resolver", resolver.String(),
-				"penalty", r.opt.FailurePenalty,
-			)
+		if isResolverFailure(q, err) {
+			// Count every one as a failover to stay consistent with FailRotate
+			// (which increments even for the last/only resolver). This keeps
+			// routedns.router.<id>.failover comparable across groups and preserves
+			// the signal for a completely broken single-resolver group.
+			r.metrics.failover.Add(1)
+			penalized := r.updateOnFailure(idx, elapsed)
+			if penalized {
+				Log.Debug("penalizing resolver",
+					"id", r.id,
+					"resolver", resolver.String(),
+					"penalty", r.opt.FailurePenalty,
+				)
+			}
 		}
 
 		remaining[pos] = remaining[len(remaining)-1]

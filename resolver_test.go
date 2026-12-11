@@ -145,6 +145,11 @@ func TestResolverFailure(t *testing.T) {
 			g := NewRandom("test-failure", RandomOptions{ServfailError: true, ResetAfter: time.Hour}, r...)
 			return g, func() bool { return slices.Contains(g.resolvers, r[0]) }
 		},
+		"load-balance": func(r ...Resolver) (Resolver, func() bool) {
+			g := NewLoadBalance("test-failure", LoadBalanceOptions{ServfailError: true}, r...)
+			g.randFloat = func() float64 { return 0 } // Always picks the first
+			return g, func() bool { return g.stats[0].count == 0 }
+		},
 	}
 	regular := func(q *dns.Msg) {}
 	noRD := func(q *dns.Msg) { q.RecursionDesired = false }
