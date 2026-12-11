@@ -128,8 +128,8 @@ Options:
 - `resolvers` - Array of upstream resolvers, only one is supported.
 - `prefetch-window` - Minimum time between queries to remain eligible for prefetching. Supports time units `s`, `m`, and `h`. Default: 1h.
 - `prefetch-threshold` - Minimum number of queries required for a name to enable prefetch. Default: 5.
-- `prefetch-cache-size` - Maximum number of queries to track for prefetch. Values that are too large can cause memory issues. Prefetch is disabled if 0. Default: `prefetch-max-items * 3`.
-- `prefetch-max-items` - Maximum number of items to prefetch. Values that are too large can cause memory issues. Prefetch is disabled if 0 or not set.
+- `prefetch-cache-size` - Maximum number of queries to track for prefetch. Values that are too large can cause memory issues. Default: `prefetch-max-items * 3`, or 10000 if `prefetch-max-items` isn't set.
+- `prefetch-max-items` - Maximum number of items to prefetch. Values that are too large can cause memory issues. Default: 10000.
 
 ### Examples
 

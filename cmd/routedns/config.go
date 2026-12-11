@@ -144,7 +144,7 @@ type group struct {
 	CacheHardenBelowNXDOMAIN bool              `toml:"cache-harden-below-nxdomain"` // Return NXDOMAIN if an NXDOMAIN is cached for a parent domain
 	CacheFlushQuery          string            `toml:"cache-flush-query"`           // Flush the cache when a query for this name is received
 	PrefetchTrigger          uint32            `toml:"cache-prefetch-trigger"`      // Prefetch when the TTL of a query has fallen below this value
-	PrefetchEligible         uint32            `toml:"cache-prefetch-eligible"`     // Only records with TTL greater than this are considered for prefetch
+	PrefetchEligible         uint32            `toml:"cache-prefetch-eligible"`     // Only records with at least this TTL are considered for prefetch
 	CacheRcodeMaxTTL         map[string]uint32 `toml:"cache-rcode-max-ttl"`         // Rcode specific max TTL to keep in the cache
 
 	// Blocklist options
@@ -214,7 +214,7 @@ type group struct {
 	PrefetchWindow    time.Duration `toml:"prefetch-window"`     // Time period to track queries for prefetching, default 1h
 	PrefetchThreshold uint64        `toml:"prefetch-threshold"`  // Minimum number of queries per window to enable prefetching, default 5
 	PrefetchCacheSize int           `toml:"prefetch-cache-size"` // Maximum number of items to cache
-	PrefetchMaxItems  int           `toml:"prefetch-max-items"`  // Maximum number of items to track prefetch, default (0) unlimited
+	PrefetchMaxItems  int           `toml:"prefetch-max-items"`  // Maximum number of items to prefetch, default 10000
 
 	// Lua scripting options
 	LuaScript       string `toml:"lua-script"`        // Inline Lua script
