@@ -216,14 +216,14 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	msg, err := odoh.UnmarshalDNSMessage(b)
+	msg, err := unmarshalODoHMessage(b)
 	if err != nil {
 		metrics.err.Add("unmarshal", 1)
 		http.Error(w, "error while parsing oblivious query", http.StatusBadRequest)
 		return
 	}
 
-	obliviousQuery, responseContext, err := s.odohKeyPair.DecryptQuery(msg)
+	obliviousQuery, responseContext, err := decryptODoHQuery(s.odohKeyPair, msg)
 	if err != nil {
 		metrics.err.Add("decrypt", 1)
 		http.Error(w, "error while decrypting oblivious query", http.StatusBadRequest)

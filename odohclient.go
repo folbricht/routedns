@@ -25,14 +25,13 @@ const (
 // ODoHClient is a Oblivious DNS client.
 type ODoHClient struct {
 	id         string
+	targetHost string // Including the port, if there is one
 	targetName string
 	targetPath string
-	targetPort string
 	proxy      *DoHClient
 
 	odohConfig       *odoh.ObliviousDoHConfig
-	odohConfigString string
-	odohConfigExpiry time.Time
+	odohConfigExpiry time.Time // Zero if it doesn't expire
 	mu               sync.Mutex
 }
 
@@ -54,14 +53,23 @@ func NewODoHClient(id, proxy, target, targetConfig string, opt DoHClientOptions)
 		return nil, err
 	}
 
-	return &ODoHClient{
-		id:               id,
-		proxy:            dohProxy,
-		targetName:       u.Hostname(),
-		targetPort:       u.Port(),
-		targetPath:       u.Path,
-		odohConfigString: targetConfig,
-	}, nil
+	d := &ODoHClient{
+		id:         id,
+		proxy:      dohProxy,
+		targetHost: u.Host,
+		targetName: u.Hostname(),
+		targetPath: u.Path,
+	}
+	if targetConfig != "" {
+		b, err := hex.DecodeString(targetConfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode target-config: %w", err)
+		}
+		if d.odohConfig, err = parseODoHConfigs(b); err != nil {
+			return nil, fmt.Errorf("failed to parse target-config: %w", err)
+		}
+	}
+	return d, nil
 }
 
 // Resolve a DNS query.
@@ -69,14 +77,14 @@ func (d *ODoHClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	// Packing a message is not always a read-only operation, make a copy
 	q = q.Copy()
 
+	ctx, cancel := context.WithTimeout(context.Background(), d.proxy.opt.QueryTimeout)
+	defer cancel()
+
 	// Build the encrypted query. The target key is retrieved on-demand
-	msg, queryContext, err := d.buildTargetQuery(q)
+	msg, queryContext, err := d.buildTargetQuery(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), d.proxy.opt.QueryTimeout)
-	defer cancel()
 
 	// Build a regular DoH request. It needs to be modified for a proxy.
 	req, err := d.proxy.buildRequest(ctx, msg.Marshal(), q.Opcode)
@@ -120,12 +128,12 @@ func (d *ODoHClient) decodeProxyResponse(q *dns.Msg, resp *http.Response, queryC
 		}
 		return nil, err
 	}
-	odohQueryResponse, err := odoh.UnmarshalDNSMessage(rb)
+	odohQueryResponse, err := unmarshalODoHMessage(rb)
 	if err != nil {
 		d.proxy.metrics.err.Add("decode", 1)
 		return nil, err
 	}
-	decryptedResponse, err := queryContext.OpenAnswer(odohQueryResponse)
+	decryptedResponse, err := decryptODoHResponse(queryContext, odohQueryResponse)
 	if err != nil {
 		d.proxy.metrics.err.Add("decrypt", 1)
 		return nil, err
@@ -154,8 +162,8 @@ func (d *ODoHClient) customizeRequest(req *http.Request) {
 }
 
 // Marshal and encrypt the original query with the key for the target.
-func (d *ODoHClient) buildTargetQuery(q *dns.Msg) (odoh.ObliviousDNSMessage, odoh.QueryContext, error) {
-	config, err := d.getTargetConfig()
+func (d *ODoHClient) buildTargetQuery(ctx context.Context, q *dns.Msg) (odoh.ObliviousDNSMessage, odoh.QueryContext, error) {
+	config, err := d.getTargetConfig(ctx)
 	if err != nil {
 		return odoh.ObliviousDNSMessage{}, odoh.QueryContext{}, err
 	}
@@ -169,50 +177,44 @@ func (d *ODoHClient) buildTargetQuery(q *dns.Msg) (odoh.ObliviousDNSMessage, odo
 }
 
 // Get the current (cached) target config or refresh it if expired.
-func (d *ODoHClient) getTargetConfig() (*odoh.ObliviousDoHConfig, error) {
-	var err error
+func (d *ODoHClient) getTargetConfig(ctx context.Context) (*odoh.ObliviousDoHConfig, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if len(d.odohConfigString) != 0 {
-		Log.Debug("loading preset ODoH config")
-		configBytes, err := hex.DecodeString(d.odohConfigString)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode odohConfig: %w", err)
-		}
-		odohConfigs, err := odoh.UnmarshalObliviousDoHConfigs(configBytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to unmarshal odohConfig: %w", err)
-		}
-		d.odohConfig = &odohConfigs.Configs[0]
-	} else if d.odohConfig == nil || time.Now().After(d.odohConfigExpiry) {
-		d.odohConfig, d.odohConfigExpiry, err = d.refreshTargetKey()
+	if d.odohConfig != nil && (d.odohConfigExpiry.IsZero() || time.Now().Before(d.odohConfigExpiry)) {
+		return d.odohConfig, nil
 	}
-	return d.odohConfig, err
+	config, err := d.fetchTargetConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load ODoH config from target: %w", err)
+	}
+	d.odohConfig = config
+	d.odohConfigExpiry = time.Now().Add(24 * time.Hour)
+	return config, nil
 }
 
-func (d *ODoHClient) refreshTargetKey() (*odoh.ObliviousDoHConfig, time.Time, error) {
-	var url string = "https://" + d.targetName + ":" + d.targetPort + ODOH_CONFIG_PATH
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func (d *ODoHClient) fetchTargetConfig(ctx context.Context) (*odoh.ObliviousDoHConfig, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+d.targetHost+ODOH_CONFIG_PATH, nil)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-
 	resp, err := d.proxy.do(req)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	bodyBytes, err := readBoundedBody(resp.Body, maxDoHResponseSize)
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("unexpected status code %d", resp.StatusCode)
+	}
+	b, err := readBoundedBody(resp.Body, maxDoHResponseSize)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	odohConfigs, err := odoh.UnmarshalObliviousDoHConfigs(bodyBytes)
-	expiry := time.Now().Add(24 * time.Hour)
-
-	if err != nil || len(odohConfigs.Marshal()) < 1 {
-		Log.Warn("Could not load the targets ODoH config")
-		return nil, time.Time{}, err
+	config, err := parseODoHConfigs(b)
+	if err != nil {
+		return nil, err
 	}
-	Log.Info("Successfully loaded ODoH config", "config", fmt.Sprintf("%x", odohConfigs.Marshal()))
-	return &odohConfigs.Configs[0], expiry, err
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{*config})
+	Log.Info("Successfully loaded ODoH config", "config", fmt.Sprintf("%x", configs.Marshal()))
+	return config, nil
 }
