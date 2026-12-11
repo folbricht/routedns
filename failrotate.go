@@ -65,7 +65,7 @@ func (r *FailRotate) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 			"resolver", resolver.String(), "error", err)
 		r.metrics.failure.Add(resolver.String(), 1)
 
-		if isResolverFailure(q, a, err) {
+		if isResolverFailure(q, err) {
 			r.errorFrom(n)
 		}
 	}

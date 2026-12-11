@@ -52,16 +52,14 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
 	var (
-		err    error
-		a      *dns.Msg
-		tried  []Resolver
-		failed bool // At least one of those isn't working
+		err   error
+		a     *dns.Msg
+		tried []Resolver
 	)
 	for {
 		resolver := r.pick(tried)
 		if resolver == nil {
-			// Only return that it was refused if all of them did
-			if err == nil && (a == nil || failed) {
+			if err == nil && (a == nil || isResolverFailure(q, err)) {
 				log.Warn("no active resolvers left")
 				return nil, errors.New("no active resolvers left")
 			}
@@ -79,8 +77,7 @@ func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		r.metrics.failure.Add(resolver.String(), 1)
 		tried = append(tried, resolver)
 
-		if isResolverFailure(q, a, err) {
-			failed = true
+		if isResolverFailure(q, err) {
 			r.deactivate(resolver)
 		}
 	}

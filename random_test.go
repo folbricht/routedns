@@ -57,7 +57,7 @@ func TestRandom(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// Queries that are refused are sent to the other resolvers, once each.
+// Queries that are commonly refused are sent to the other resolvers, once each.
 func TestRandomRefused(t *testing.T) {
 	refuse := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		return responseWithCode(q, dns.RcodeRefused), nil
@@ -66,7 +66,7 @@ func TestRandomRefused(t *testing.T) {
 	r2 := &TestResolver{ResolveFunc: refuse}
 	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, r1, r2)
 	q := new(dns.Msg)
-	q.SetQuestion("test.com.", dns.TypeA)
+	q.SetQuestion("test.com.", dns.TypeANY)
 
 	a, err := g.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
@@ -79,37 +79,20 @@ func TestRandomRefused(t *testing.T) {
 // Responses that count as a failure are an error for the group as well if there are no other
 // resolvers, so a group in front of it can fail over.
 func TestRandomAllFail(t *testing.T) {
-	servfail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-		return responseWithCode(q, dns.RcodeServerFailure), nil
-	}
-	r1 := &TestResolver{ResolveFunc: servfail}
-	r2 := &TestResolver{ResolveFunc: servfail}
-	g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour, ServfailError: true}, r1, r2)
-	q := new(dns.Msg)
-	q.SetQuestion("test.com.", dns.TypeA)
-	for range 2 {
-		_, err := g.Resolve(q, ClientInfo{})
-		require.Error(t, err)
-	}
-	require.Equal(t, 3, r1.HitCount()+r2.HitCount())
-}
-
-// It's a failure if a query was refused only because the other resolver isn't working.
-func TestRandomFailedAndRefused(t *testing.T) {
-	q := new(dns.Msg)
-	q.SetQuestion("test.com.", dns.TypeA)
-	for range 20 { // In different order
-		failing := &TestResolver{shouldFail: true}
-		refusing := &TestResolver{
-			ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-				return responseWithCode(q, dns.RcodeRefused), nil
-			},
+	for _, rcode := range []int{dns.RcodeServerFailure, dns.RcodeRefused} {
+		fail := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			return responseWithCode(q, rcode), nil
 		}
-		g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, failing, refusing)
-		_, err := g.Resolve(q, ClientInfo{})
-		require.Error(t, err)
-		require.Equal(t, 1, failing.HitCount())
-		require.Equal(t, 1, refusing.HitCount())
+		r1 := &TestResolver{ResolveFunc: fail}
+		r2 := &TestResolver{ResolveFunc: fail}
+		g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour, ServfailError: true}, r1, r2)
+		q := new(dns.Msg)
+		q.SetQuestion("test.com.", dns.TypeA)
+		for range 2 { // The second one only has one resolver left
+			_, err := g.Resolve(q, ClientInfo{})
+			require.Error(t, err)
+		}
+		require.Equal(t, 3, r1.HitCount()+r2.HitCount())
 	}
 }
 

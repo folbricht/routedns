@@ -63,13 +63,17 @@ func isSuccessResponse(a *dns.Msg, servfailError, emptyError bool) bool {
 }
 
 // isResolverFailure returns true if a query that wasn't successful means there's something
-// wrong with the resolver, and it should no longer be used for other queries. A resolver that
-// responds with REFUSED or NOTIMP could just not support what was asked for, like ANY. The same
-// goes for anything that isn't a regular query. If those counted, a client would be able to
-// take resolvers out of use for others.
-func isResolverFailure(q, a *dns.Msg, err error) bool {
-	if q.Opcode != dns.OpcodeQuery {
+// wrong with the resolver, and it should no longer be used for other queries. That's not the
+// case for queries that resolvers commonly refuse or don't respond to. If those counted, a
+// client would be able to take resolvers out of use for others.
+func isResolverFailure(q *dns.Msg, err error) bool {
+	if q.Opcode != dns.OpcodeQuery || len(q.Question) != 1 || q.Question[0].Qclass != dns.ClassINET {
 		return false
 	}
-	return err != nil || (a.Rcode != dns.RcodeRefused && a.Rcode != dns.RcodeNotImplemented)
+	// Types that don't exist as records (RFC 6895 section 3.1), like ANY or AXFR
+	if qtype := q.Question[0].Qtype; qtype == dns.TypeOPT || (qtype >= 128 && qtype <= 255) {
+		return false
+	}
+	// Queries without RD could get any kind of response
+	return err != nil || q.RecursionDesired
 }

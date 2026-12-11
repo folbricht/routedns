@@ -146,19 +146,39 @@ func TestResolverFailure(t *testing.T) {
 			return g, func() bool { return slices.Contains(g.resolvers, r[0]) }
 		},
 	}
+	regular := func(q *dns.Msg) {}
+	noRD := func(q *dns.Msg) { q.RecursionDesired = false }
+	qtype := func(qtype uint16) func(q *dns.Msg) {
+		return func(q *dns.Msg) { q.Question[0].Qtype = qtype }
+	}
+	notify := func(q *dns.Msg) { q.Opcode = dns.OpcodeNotify }
+	chaos := func(q *dns.Msg) { q.Question[0].Qclass = dns.ClassCHAOS }
+	twoQuestions := func(q *dns.Msg) { q.Question = append(q.Question, q.Question[0]) }
+	timeout := errors.New("timeout")
+
 	tests := map[string]struct {
-		opcode int
+		query  func(q *dns.Msg)
 		rcode  int
 		err    error
 		failed bool
 	}{
-		"error":           {err: errors.New("failed"), failed: true},
-		"servfail":        {rcode: dns.RcodeServerFailure, failed: true},
-		"refused":         {rcode: dns.RcodeRefused},
-		"notimp":          {rcode: dns.RcodeNotImplemented},
-		"notify error":    {opcode: dns.OpcodeNotify, err: errors.New("failed")},
-		"notify servfail": {opcode: dns.OpcodeNotify, rcode: dns.RcodeServerFailure},
-		"notify refused":  {opcode: dns.OpcodeNotify, rcode: dns.RcodeRefused},
+		"error":                {regular, 0, timeout, true},
+		"servfail":             {regular, dns.RcodeServerFailure, nil, true},
+		"refused":              {regular, dns.RcodeRefused, nil, true},
+		"notimp":               {regular, dns.RcodeNotImplemented, nil, true},
+		"no rd, error":         {noRD, 0, timeout, true},
+		"no rd, servfail":      {noRD, dns.RcodeServerFailure, nil, false},
+		"no rd, refused":       {noRD, dns.RcodeRefused, nil, false},
+		"any, notimp":          {qtype(dns.TypeANY), dns.RcodeNotImplemented, nil, false},
+		"axfr, error":          {qtype(dns.TypeAXFR), 0, timeout, false},
+		"opt, refused":         {qtype(dns.TypeOPT), dns.RcodeRefused, nil, false},
+		"first meta, refused":  {qtype(128), dns.RcodeRefused, nil, false},
+		"before meta, refused": {qtype(127), dns.RcodeRefused, nil, true},
+		"after meta, refused":  {qtype(dns.TypeURI), dns.RcodeRefused, nil, true},
+		"notify, error":        {notify, 0, timeout, false},
+		"notify, notimp":       {notify, dns.RcodeNotImplemented, nil, false},
+		"chaos, refused":       {chaos, dns.RcodeRefused, nil, false},
+		"questions, refused":   {twoQuestions, dns.RcodeRefused, nil, false},
 	}
 	for group, newGroup := range groups {
 		for name, test := range tests {
@@ -173,7 +193,7 @@ func TestResolverFailure(t *testing.T) {
 				g, healthy := newGroup(r1, r2)
 				q := new(dns.Msg)
 				q.SetQuestion("example.com.", dns.TypeA)
-				q.Opcode = test.opcode
+				test.query(q)
 
 				a, err := g.Resolve(q, ClientInfo{})
 				for group == "random" && r1.HitCount() == 0 { // Could've picked the second

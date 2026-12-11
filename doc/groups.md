@@ -28,7 +28,7 @@ type = "round-robin"
 
 `type = "fail-rotate"`
 
-In a Fail-Rotate group, one of the upstream resolvers or modifiers is active and receives all queries. If the active resolver fails, i.e. no response or returns SERVFAIL, the next becomes active and the request is retried. If the last resolver fails the first becomes the active again. There's no time-based automatic fail-back. A query that is refused by the active resolver, i.e. the response is REFUSED or NOTIMP, is retried with the next as well, but that doesn't become active.
+In a Fail-Rotate group, one of the upstream resolvers or modifiers is active and receives all queries. If the active resolver fails, i.e. no response or returns SERVFAIL, the next becomes active and the request is retried. If the last resolver fails the first becomes the active again. There's no time-based automatic fail-back. Queries that resolvers commonly refuse, such as those for ANY records or without the RD flag, are retried with the next as well, but it doesn't become active.
 
 ### Configuration
 
@@ -52,7 +52,7 @@ type = "fail-rotate"
 
 `type = "fail-back"`
 
-Similar to [fail-rotate](#fail-rotate-group) but will attempt to fall back to the original order (prioritizing the first) if there are no failures for a minute. Failure means either no response or it returns SERVFAIL. Queries that are refused (REFUSED or NOTIMP) are retried with the next resolver without failing over.
+Similar to [fail-rotate](#fail-rotate-group) but will attempt to fall back to the original order (prioritizing the first) if there are no failures for a minute. Failure means either no response or it returns SERVFAIL. Queries that resolvers commonly refuse, such as those for ANY records or without the RD flag, are retried with the next resolver without failing over.
 
 ### Configuration
 
@@ -77,7 +77,7 @@ type = "fail-back"
 
 `type = "random"`
 
-This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried. The last active one is never deactivated. Queries that are refused (REFUSED or NOTIMP) are retried with another resolver without deactivating any.
+This group will pick a resolver from its list of upstream resolvers at random. Resolvers that fail will be deactivated for an amount of time before being re-tried. The last active one is never deactivated. Queries that resolvers commonly refuse, such as those for ANY records or without the RD flag, are retried with another resolver without deactivating any.
 
 ### Configuration
 
