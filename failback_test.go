@@ -14,7 +14,7 @@ func TestFailBack(t *testing.T) {
 	r1 := new(TestResolver)
 	r2 := new(TestResolver)
 
-	g := NewFailBack("test-fb", FailBackOptions{ResetAfter: time.Second}, r1, r2)
+	g := NewFailBack("test-fb", FailBackOptions{ResetAfter: 100 * time.Millisecond}, r1, r2)
 	q := new(dns.Msg)
 	q.SetQuestion("test.com.", dns.TypeA)
 
@@ -35,11 +35,13 @@ func TestFailBack(t *testing.T) {
 	require.Equal(t, 3, r1.HitCount())
 	require.Equal(t, 1, r2.HitCount())
 
-	// Fix the 1st resolver and wait a second
+	// Fix the 1st resolver and wait for it to be active again
 	r1.SetFail(false)
-	time.Sleep(time.Second + 100*time.Millisecond)
+	require.Eventually(t, func() bool {
+		_, active := g.current(0)
+		return active == 0
+	}, 5*time.Second, 10*time.Millisecond)
 
-	// It should have been reset and the first should be active again now
 	_, err = g.Resolve(q, ci)
 	require.NoError(t, err)
 	_, err = g.Resolve(q, ci)

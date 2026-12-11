@@ -6,15 +6,16 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,10 +32,10 @@ func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualT
 	dtlsConfig, err := DTLSServerConfig(ca, crt, key, mutualTLS, nil)
 	require.NoError(t, err)
 
-	getAddress := getUDPLnAddress
+	network, getAddress := "udp", getUDPLnAddress
 	switch protocol {
 	case "tcp", "dot", "doh":
-		getAddress = getLnAddress
+		network, getAddress = "tcp", getLnAddress
 	}
 	addr, err := getAddress()
 	require.NoError(t, err)
@@ -60,20 +61,53 @@ func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualT
 	require.NoError(t, err)
 	go s.Start()
 	t.Cleanup(func() { s.Stop() })
+	waitForListener(t, network, addr)
 	return addr
 }
 
-// newTestClient returns a client for a listener, with an optional client certificate.
-func newTestClient(t *testing.T, protocol, addr, crt, key string) Resolver {
+// waitForListener waits until something is listening on the address.
+func waitForListener(t *testing.T, network, addr string) {
 	t.Helper()
-	tlsConfig, err := TLSClientConfig("testdata/ca.crt", crt, key, "")
+	probe := func() error {
+		conn, err := net.Dial(network, addr)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if network == "tcp" {
+			return nil
+		}
+
+		// There's no connection, but packets to a closed port are refused
+		if _, err := conn.Write([]byte{0}); err != nil {
+			return err
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		return nil
+	}
+	var err error
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(5 * time.Millisecond) {
+		if err = probe(); err == nil {
+			return
+		}
+	}
+	require.NoError(t, err, "listener not ready")
+}
+
+// newTestClient returns a client for a listener, with an optional client certificate.
+func newTestClient(t *testing.T, protocol, addr, ca, crt, key string) Resolver {
+	t.Helper()
+	tlsConfig, err := TLSClientConfig(ca, crt, key, "")
 	require.NoError(t, err)
-	dtlsConfig, err := DTLSClientConfig("testdata/ca.crt", crt, key, nil)
+	dtlsConfig, err := DTLSClientConfig(ca, crt, key, nil)
 	require.NoError(t, err)
 
 	var c Resolver
 	id := "test-client-" + protocol
-	const timeout = 500 * time.Millisecond
+	const timeout = 2 * time.Second
 	switch protocol {
 	case "udp", "tcp":
 		c, err = NewDNSClient(id, addr, protocol, DNSClientOptions{QueryTimeout: timeout})
@@ -94,16 +128,85 @@ func newTestClient(t *testing.T, protocol, addr, crt, key string) Resolver {
 	return c
 }
 
-// requireRcode waits for a response, since the listener may not be ready yet.
 func requireRcode(t *testing.T, rcode int, c Resolver) {
 	t.Helper()
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
-	require.EventuallyWithT(t, func(t *assert.CollectT) {
-		a, err := c.Resolve(q, ClientInfo{})
-		require.NoError(t, err)
-		require.Equal(t, rcode, a.Rcode)
-	}, 10*time.Second, 50*time.Millisecond)
+	a, err := c.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, rcode, a.Rcode)
+}
+
+// Queries are passed to the resolver of the listener, and its response to the client.
+func TestListener(t *testing.T) {
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+				a := new(dns.Msg)
+				a.SetReply(q)
+				rr, err := dns.NewRR(q.Question[0].Name + " 60 IN A 192.0.2.1")
+				a.Answer = []dns.RR{rr}
+				return a, err
+			}}
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, q.Id, a.Id)
+			require.Equal(t, q.Question, a.Question)
+			require.Len(t, a.Answer, 1)
+			require.Equal(t, "192.0.2.1", a.Answer[0].(*dns.A).A.String())
+			require.Equal(t, 1, upstream.HitCount())
+		})
+	}
+}
+
+// Clients don't send queries to a listener with a certificate that isn't issued by their CA.
+func TestListenerUnknownCA(t *testing.T) {
+	for _, protocol := range tlsProtocols {
+		t.Run(protocol, func(t *testing.T) {
+			upstream := new(TestResolver)
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/client.crt", "", "")
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err := c.Resolve(q, ClientInfo{})
+			require.ErrorContains(t, err, "certificate")
+			require.Equal(t, 0, upstream.HitCount())
+		})
+	}
+}
+
+// Encrypted responses are padded if the client supports EDNS0.
+func TestListenerPadding(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		return a, nil
+	}}
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Nil(t, a.IsEdns0())
+
+			q.SetEdns0(4096, false)
+			a, err = c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			if slices.Contains(tlsProtocols, protocol) {
+				require.Equal(t, ResponsePaddingBlockSize, a.Len())
+			} else {
+				require.Less(t, a.Len(), 100)
+			}
+		})
+	}
 }
 
 // Clients need a certificate issued by the CA if mutual TLS is enabled.
@@ -113,12 +216,12 @@ func TestListenerMutualTLS(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			upstream := new(TestResolver)
 			addr := startTestListener(t, protocol, ListenOptions{}, true, upstream)
-			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "testdata/client.crt", "testdata/client.key"))
+			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "testdata/ca.crt", "testdata/client.crt", "testdata/client.key"))
 			hits := upstream.HitCount()
 
 			rejected := map[string]Resolver{
-				"no certificate":     newTestClient(t, protocol, addr, "", ""),
-				"forged certificate": newTestClient(t, protocol, addr, forgedCrt, forgedKey),
+				"no certificate":     newTestClient(t, protocol, addr, "testdata/ca.crt", "", ""),
+				"forged certificate": newTestClient(t, protocol, addr, "testdata/ca.crt", forgedCrt, forgedKey),
 			}
 			for name, c := range rejected {
 				q := new(dns.Msg)
@@ -142,22 +245,20 @@ func TestListenerAllowedNet(t *testing.T) {
 		t.Run(protocol+" allowed", func(t *testing.T) {
 			opt := ListenOptions{AllowedNet: []*net.IPNet{other, local}}
 			addr := startTestListener(t, protocol, opt, false, new(TestResolver))
-			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "", ""))
+			requireRcode(t, dns.RcodeSuccess, newTestClient(t, protocol, addr, "testdata/ca.crt", "", ""))
 		})
 		t.Run(protocol+" refused", func(t *testing.T) {
 			upstream := new(TestResolver)
 			opt := ListenOptions{AllowedNet: []*net.IPNet{other}}
 			addr := startTestListener(t, protocol, opt, false, upstream)
-			c := newTestClient(t, protocol, addr, "", "")
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
 
 			// DoQ closes the connection rather than respond to queries
 			if protocol == "doq" {
 				q := new(dns.Msg)
 				q.SetQuestion("example.com.", dns.TypeA)
-				require.EventuallyWithT(t, func(t *assert.CollectT) {
-					_, err := c.Resolve(q, ClientInfo{})
-					require.ErrorContains(t, err, "(remote)")
-				}, 10*time.Second, 50*time.Millisecond)
+				_, err := c.Resolve(q, ClientInfo{})
+				require.ErrorContains(t, err, "(remote)")
 			} else {
 				requireRcode(t, dns.RcodeRefused, c)
 			}
@@ -193,4 +294,22 @@ func forgedClientCert(t *testing.T) (string, string) {
 	require.NoError(t, os.WriteFile(crtFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: crt}), 0o600))
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
 	return crtFile, keyFile
+}
+
+func getLnAddress() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	return l.Addr().String(), nil
+}
+
+func getUDPLnAddress() (string, error) {
+	l, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	return l.LocalAddr().String(), nil
 }

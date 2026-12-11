@@ -16,18 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDOQSimple(t *testing.T) {
-	d, err := NewDoQClient("test-doq", "dns-unfiltered.adguard.com:8853", DoQClientOptions{})
-	require.NoError(t, err)
-	q := new(dns.Msg)
-	q.SetQuestion("google.com.", dns.TypeA)
-	id := q.Id
-	r, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.NotEmpty(t, r.Answer)
-	require.Equal(t, id, r.Id)
-}
-
 func TestDOQError(t *testing.T) {
 	d, err := NewDoQClient("test-doq", "127.0.0.1:0", DoQClientOptions{})
 	require.NoError(t, err)
@@ -60,16 +48,7 @@ func TestDOQWrongQuestionResponse(t *testing.T) {
 		},
 	}
 
-	addr, err := getUDPLnAddress()
-	require.NoError(t, err)
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
-
-	ln := NewQUICListener("test-doq", addr, DoQListenerOptions{TLSConfig: tlsServerConfig}, upstream)
-	go func() { _ = ln.Start() }()
-	defer ln.Stop()
-	time.Sleep(500 * time.Millisecond)
-
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
 	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
 	require.NoError(t, err)
 	client, err := NewDoQClient("test-doq-client", addr, DoQClientOptions{TLSConfig: tlsClientConfig})
@@ -346,7 +325,7 @@ func TestDOQStreamLimit(t *testing.T) {
 	}}
 	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
 	require.NoError(t, err)
-	d, err := NewDoQClient("test-doq-limit", startTestDoQListener(t, upstream), DoQClientOptions{TLSConfig: tlsConfig})
+	d, err := NewDoQClient("test-doq-limit", startTestListener(t, "doq", ListenOptions{}, false, upstream), DoQClientOptions{TLSConfig: tlsConfig})
 	require.NoError(t, err)
 	q := new(dns.Msg)
 	q.SetQuestion("example.com.", dns.TypeA)
@@ -453,7 +432,7 @@ func TestDoQClientCancelsTimedOutQuery(t *testing.T) {
 func TestDOQReplacedLimit(t *testing.T) {
 	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
 	require.NoError(t, err)
-	d, err := NewDoQClient("test-doq-replaced", startTestDoQListener(t, new(TestResolver)), DoQClientOptions{TLSConfig: tlsConfig})
+	d, err := NewDoQClient("test-doq-replaced", startTestListener(t, "doq", ListenOptions{}, false, new(TestResolver)), DoQClientOptions{TLSConfig: tlsConfig})
 	require.NoError(t, err)
 	ctx := context.Background()
 	rAddr, err := resolveUDPAddr(ctx, d.endpoint, nil)
@@ -495,7 +474,7 @@ func TestDoQClientPadding(t *testing.T) {
 	}}
 	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
 	require.NoError(t, err)
-	d, err := NewDoQClient("test-doq-padding", startTestDoQListener(t, upstream), DoQClientOptions{TLSConfig: tlsConfig})
+	d, err := NewDoQClient("test-doq-padding", startTestListener(t, "doq", ListenOptions{}, false, upstream), DoQClientOptions{TLSConfig: tlsConfig})
 	require.NoError(t, err)
 
 	q := new(dns.Msg)

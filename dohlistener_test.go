@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/miekg/dns"
 	quic "github.com/quic-go/quic-go"
@@ -18,50 +17,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDoHListenerSimple(t *testing.T) {
+func TestDoHListenerGet(t *testing.T) {
 	upstream := new(TestResolver)
-
-	// Find a free port for the listener
-	addr, err := getLnAddress()
-	require.NoError(t, err)
-
-	// Create the listener
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
-
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig}, upstream)
-	require.NoError(t, err)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
-
-	// Make a client talking to the listener using POST
+	addr := startTestListener(t, "doh", ListenOptions{}, false, upstream)
 	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
 	require.NoError(t, err)
-	u := "https://" + addr + "/dns-query"
-	cPost, err := NewDoHClient("test-doh", u, DoHClientOptions{TLSConfig: tlsConfig, Method: "POST"})
+	c, err := NewDoHClient("test-doh", "https://"+addr+"/dns-query{?dns}", DoHClientOptions{TLSConfig: tlsConfig, Method: "GET"})
 	require.NoError(t, err)
 
-	// Send a query to the client. This should be proxied through the listener and hit the test resolver.
 	q := new(dns.Msg)
-	q.SetQuestion("cloudflare.com.", dns.TypeA)
-	_, err = cPost.Resolve(q, ClientInfo{})
+	q.SetQuestion("example.com.", dns.TypeA)
+	_, err = c.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
-
-	// The upstream resolver should have seen the query
 	require.Equal(t, 1, upstream.HitCount())
-
-	// Make a client that uses GET
-	u = "https://" + addr + "/dns-query{?dns}"
-	cGet, err := NewDoHClient("test-doh", u, DoHClientOptions{TLSConfig: tlsConfig, Method: "GET"})
-	require.NoError(t, err)
-
-	// Send a query to the client. This should be proxied through the listener and hit the test resolver.
-	_, err = cGet.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// The upstream resolver should have seen the query
-	require.Equal(t, 2, upstream.HitCount())
 }
 
 // The client address is taken from X-Forwarded-For, but only if the request is from
@@ -180,19 +148,7 @@ func TestDoHListenerStopBeforeStart(t *testing.T) {
 // handshake is done.
 func TestDoHListener0RTTNonReplayableOpcode(t *testing.T) {
 	upstream := new(TestResolver)
-
-	addr, err := getUDPLnAddress()
-	require.NoError(t, err)
-
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
-
-	s, err := NewDoHListener("test-doh", addr, DoHListenerOptions{TLSConfig: tlsServerConfig, Transport: "quic"}, upstream)
-	require.NoError(t, err)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
-
+	addr := startTestListener(t, "doh-quic", ListenOptions{}, false, upstream)
 	tlsClientConfig := resumableTestTLSConfig(t)
 
 	query := new(dns.Msg)
@@ -204,7 +160,6 @@ func TestDoHListener0RTTNonReplayableOpcode(t *testing.T) {
 	// Warm up so the client holds a session ticket to resume with.
 	require.Equal(t, http.StatusOK, dohGet(t, tlsClientConfig, addr, query, http.MethodGet))
 	require.Equal(t, 1, upstream.HitCount())
-	time.Sleep(500 * time.Millisecond)
 
 	// A resumed UPDATE goes out as 0-RTT and must be refused, not forwarded.
 	require.Equal(t, http.StatusTooEarly, dohGet(t, tlsClientConfig, addr, update, http3.MethodGet0RTT))

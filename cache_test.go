@@ -11,6 +11,7 @@ import (
 )
 
 func TestCache(t *testing.T) {
+	t.Parallel() // Has to wait for TTLs
 	var ci ClientInfo
 	q := new(dns.Msg)
 	answerTTL := uint32(3600)
