@@ -22,6 +22,10 @@ const (
 	ODOH_CONTENT_TYPE = "application/oblivious-dns-message"
 )
 
+// Limit on a request for the config of a target. It doesn't follow the query timeout, since
+// all queries wait for the same request.
+const odohConfigTimeout = 5 * time.Second
+
 // ODoHClient is a Oblivious DNS client.
 type ODoHClient struct {
 	id         string
@@ -31,11 +35,19 @@ type ODoHClient struct {
 	proxy      *DoHClient
 
 	odohConfig       *odoh.ObliviousDoHConfig
-	odohConfigExpiry time.Time // Zero if it doesn't expire
+	odohConfigExpiry time.Time        // Zero if it doesn't expire
+	odohConfigFetch  *odohConfigFetch // Request in progress, if any
 	mu               sync.Mutex
 }
 
 var _ Resolver = &DoHClient{}
+
+// The result is set once done is closed.
+type odohConfigFetch struct {
+	done   chan struct{}
+	config *odoh.ObliviousDoHConfig
+	err    error
+}
 
 func NewODoHClient(id, proxy, target, targetConfig string, opt DoHClientOptions) (*ODoHClient, error) {
 	if proxy == "" {
@@ -179,18 +191,42 @@ func (d *ODoHClient) buildTargetQuery(ctx context.Context, q *dns.Msg) (odoh.Obl
 // Get the current (cached) target config or refresh it if expired.
 func (d *ODoHClient) getTargetConfig(ctx context.Context) (*odoh.ObliviousDoHConfig, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	if d.odohConfig != nil && (d.odohConfigExpiry.IsZero() || time.Now().Before(d.odohConfigExpiry)) {
+		defer d.mu.Unlock()
 		return d.odohConfig, nil
 	}
-	config, err := d.fetchTargetConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load ODoH config from target: %w", err)
+	fetch := d.odohConfigFetch
+	if fetch == nil {
+		fetch = &odohConfigFetch{done: make(chan struct{})}
+		d.odohConfigFetch = fetch
+		go d.refreshTargetConfig(fetch)
 	}
-	d.odohConfig = config
-	d.odohConfigExpiry = time.Now().Add(24 * time.Hour)
-	return config, nil
+	d.mu.Unlock()
+
+	select {
+	case <-fetch.done:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("failed to load ODoH config from target: %w", ctx.Err())
+	}
+	if fetch.err != nil {
+		return nil, fmt.Errorf("failed to load ODoH config from target: %w", fetch.err)
+	}
+	return fetch.config, nil
+}
+
+func (d *ODoHClient) refreshTargetConfig(fetch *odohConfigFetch) {
+	ctx, cancel := context.WithTimeout(context.Background(), odohConfigTimeout)
+	defer cancel()
+	fetch.config, fetch.err = d.fetchTargetConfig(ctx)
+
+	d.mu.Lock()
+	if fetch.err == nil {
+		d.odohConfig = fetch.config
+		d.odohConfigExpiry = time.Now().Add(24 * time.Hour)
+	}
+	d.odohConfigFetch = nil
+	d.mu.Unlock()
+	close(fetch.done)
 }
 
 func (d *ODoHClient) fetchTargetConfig(ctx context.Context) (*odoh.ObliviousDoHConfig, error) {

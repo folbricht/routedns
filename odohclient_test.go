@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,10 +136,22 @@ func TestODoHClientResponseQuestion(t *testing.T) {
 	}
 }
 
-// The target doesn't respond to the request for its key.
+// The target is slow to respond to the request for its key. Queries time out, but not the
+// request so later ones have the key.
 func TestODoHClientTargetTimeout(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+
+	var requests atomic.Int32
+	respond := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+		requests.Add(1)
+		select {
+		case <-respond:
+			_, _ = w.Write(configs.Marshal())
+		case <-r.Context().Done():
+		}
 	}))
 	defer srv.Close()
 	const timeout = 200 * time.Millisecond
@@ -148,7 +161,6 @@ func TestODoHClientTargetTimeout(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// They all fail at the same time rather than one after another
 	start := time.Now()
 	var wg sync.WaitGroup
 	for range 10 {
@@ -160,7 +172,13 @@ func TestODoHClientTargetTimeout(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	require.Less(t, time.Since(start), 5*timeout)
+	require.Less(t, time.Since(start), 5*timeout) // one at a time takes 10x
+
+	close(respond)
+	config, err := d.getTargetConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, kp.Config, *config)
+	require.Equal(t, int32(1), requests.Load())
 }
 
 // The target fails to provide its key.
