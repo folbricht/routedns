@@ -86,6 +86,14 @@ func TestResponseBlocklistIP(t *testing.T) {
 		"empty":        {},
 		"nxdomain":     {records: testRecords{extra: []string{"A 192.0.2.1"}}, rcode: dns.RcodeNameError},
 
+		"https":                     {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1 ipv6hint=2001:db9::1"}}},
+		"https, ip4":                {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1,192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"https, ip6":                {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1 ipv6hint=2001:db8::1"}}, blocked: "2001:db8::/32"},
+		"svcb":                      {records: testRecords{answer: []string{"SVCB 1 . ipv4hint=192.0.2.1"}}, blocked: "192.0.2.0/24"},
+		"https, inverted":           {inverted: true, records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=192.0.2.1"}}},
+		"https, inverted, no match": {inverted: true, records: testRecords{answer: []string{"HTTPS 1 . ipv4hint=192.0.2.1,198.51.100.1"}}, blocked: "none"},
+		"https, inverted, no hints": {inverted: true, records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}},
+
 		"inverted, match":        {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1"}}},
 		"inverted, no match":     {inverted: true, records: testRecords{answer: []string{"A 198.51.100.1"}}, blocked: "none"},
 		"inverted, one of many":  {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1", "A 198.51.100.1"}}, blocked: "none"},
@@ -172,6 +180,39 @@ func TestResponseBlocklistIPFilter(t *testing.T) {
 		"no answer": {
 			in:  testRecords{ns: []string{soa}},
 			out: testRecords{ns: []string{soa}},
+		},
+		"https": {
+			in:  testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1,192.0.2.1 ipv6hint=2001:db8::1,2001:db9::1"}},
+			out: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1 ipv6hint=2001:db9::1"}},
+		},
+		"https, all addresses": {
+			in:  testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=192.0.2.1,192.0.2.2 port=1"}},
+			out: testRecords{answer: []string{"HTTPS 1 . alpn=h2 port=1"}},
+		},
+		"https, all parameters": {
+			in:  testRecords{answer: []string{"HTTPS 1 . ipv4hint=192.0.2.1 ipv6hint=2001:db8::1"}},
+			out: testRecords{answer: []string{"HTTPS 1 ."}},
+		},
+		"https, mandatory": {
+			in:  testRecords{answer: []string{"HTTPS 1 . mandatory=alpn,ipv4hint alpn=h2 ipv4hint=192.0.2.1"}},
+			out: testRecords{answer: []string{"HTTPS 1 . mandatory=alpn alpn=h2"}},
+		},
+		"https, only mandatory": {
+			in:  testRecords{answer: []string{"HTTPS 1 . mandatory=ipv4hint alpn=h2 ipv4hint=192.0.2.1"}},
+			out: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}},
+		},
+		"https, several": {
+			in:  testRecords{answer: []string{"HTTPS 1 . ipv4hint=198.51.100.1", "HTTPS 2 . ipv4hint=192.0.2.1", "HTTPS 3 . ipv4hint=198.51.100.2"}},
+			out: testRecords{answer: []string{"HTTPS 1 . ipv4hint=198.51.100.1", "HTTPS 2 .", "HTTPS 3 . ipv4hint=198.51.100.2"}},
+		},
+		"svcb": {
+			in:  testRecords{answer: []string{"SVCB 1 . alpn=h2 ipv4hint=198.51.100.1,192.0.2.1"}},
+			out: testRecords{answer: []string{"SVCB 1 . alpn=h2 ipv4hint=198.51.100.1"}},
+		},
+		"https, inverted": {
+			inverted: true,
+			in:       testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1,192.0.2.1"}},
+			out:      testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=192.0.2.1"}},
 		},
 		"inverted": {
 			inverted: true,
