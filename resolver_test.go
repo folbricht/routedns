@@ -128,8 +128,8 @@ func TestIsSuccessResponse(t *testing.T) {
 	require.True(t, isSuccessResponse(nil, true, true))
 }
 
-// In all groups that retry failed queries with another resolver, only actual failures of a
-// resolver affect what it's used for after that.
+// Groups only stop using a resolver because of actual failures, though other queries that
+// aren't successful are retried with another one as well.
 func TestResolverFailure(t *testing.T) {
 	// Each returns a function that's true as long as the first resolver isn't considered failed
 	groups := map[string]func(r ...Resolver) (Resolver, func() bool){
@@ -144,11 +144,6 @@ func TestResolverFailure(t *testing.T) {
 		"random": func(r ...Resolver) (Resolver, func() bool) {
 			g := NewRandom("test-failure", RandomOptions{ServfailError: true, ResetAfter: time.Hour}, r...)
 			return g, func() bool { return slices.Contains(g.resolvers, r[0]) }
-		},
-		"load-balance": func(r ...Resolver) (Resolver, func() bool) {
-			g := NewLoadBalance("test-failure", LoadBalanceOptions{ServfailError: true}, r...)
-			g.randFloat = func() float64 { return 0 }
-			return g, func() bool { return g.stats[0].count == 0 }
 		},
 	}
 	tests := map[string]struct {

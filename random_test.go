@@ -94,6 +94,25 @@ func TestRandomAllFail(t *testing.T) {
 	require.Equal(t, 3, r1.HitCount()+r2.HitCount())
 }
 
+// It's a failure if a query was refused only because the other resolver isn't working.
+func TestRandomFailedAndRefused(t *testing.T) {
+	q := new(dns.Msg)
+	q.SetQuestion("test.com.", dns.TypeA)
+	for range 20 { // In different order
+		failing := &TestResolver{shouldFail: true}
+		refusing := &TestResolver{
+			ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+				return responseWithCode(q, dns.RcodeRefused), nil
+			},
+		}
+		g := NewRandom("test-random", RandomOptions{ResetAfter: time.Hour}, failing, refusing)
+		_, err := g.Resolve(q, ClientInfo{})
+		require.Error(t, err)
+		require.Equal(t, 1, failing.HitCount())
+		require.Equal(t, 1, refusing.HitCount())
+	}
+}
+
 // Resolvers can be in a group more than once, to be picked more often.
 func TestRandomReactivate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
