@@ -120,6 +120,7 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 	// If we want TLS on it, perform the handshake
 	useTLS := strings.HasPrefix(network, "tcp") && strings.HasSuffix(network, "-tls")
 	network = strings.TrimSuffix(network, "-tls")
+	endpoint := address
 
 	dialer := d.Dialer
 	var localAddr net.IP
@@ -188,7 +189,8 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 	}
 
 	if useTLS {
-		hostname, _, err := net.SplitHostPort(address)
+		// The name in the certificate has to match what was configured, not what it resolved to
+		hostname, _, err := net.SplitHostPort(endpoint)
 		if err != nil {
 			return nil, err
 		}
