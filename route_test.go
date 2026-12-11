@@ -3,6 +3,8 @@ package rdns
 import (
 	"net"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -91,4 +93,101 @@ func TestRoute(t *testing.T) {
 		r.Invert(true)
 		require.Equal(t, !test.match, r.match(q, test.ci), "inverted %+v", test)
 	}
+}
+
+func TestRouteTime(t *testing.T) {
+	weekend := []string{"sat", "sun"}
+	tests := []struct {
+		weekdays      []string
+		after, before string
+		time          string
+		match         bool
+	}{
+		{weekdays: weekend, time: "Fri 23:59", match: false},
+		{weekdays: weekend, time: "Sat 00:00", match: true},
+		{weekdays: weekend, time: "Sun 23:59", match: true},
+		{weekdays: weekend, time: "Mon 00:00", match: false},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Mon 12:00", match: true},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Tue 12:00", match: true},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Wed 12:00", match: true},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Thu 12:00", match: true},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Fri 12:00", match: true},
+		{weekdays: []string{"mon", "tue", "wed", "thu", "fri"}, time: "Sat 12:00", match: false},
+		{after: "09:30", time: "Mon 09:29", match: false},
+		{after: "09:30", time: "Mon 09:30", match: true},
+		{after: "09:30", time: "Mon 10:00", match: true},
+		{after: "09:30", time: "Mon 08:45", match: false},
+		{before: "17:30", time: "Mon 17:29", match: true},
+		{before: "17:30", time: "Mon 17:30", match: false},
+		{before: "17:30", time: "Mon 18:00", match: false},
+		{before: "17:30", time: "Mon 16:45", match: true},
+		{after: "9", time: "Mon 09:00", match: true}, // Minutes are optional
+		{after: "9", time: "Mon 08:59", match: false},
+		{after: "09:00", before: "17:00", time: "Mon 08:59", match: false},
+		{after: "09:00", before: "17:00", time: "Mon 12:00", match: true},
+		{after: "09:00", before: "17:00", time: "Mon 17:00", match: false},
+		{weekdays: weekend, after: "09:00", before: "17:00", time: "Sat 12:00", match: true},
+		{weekdays: weekend, after: "09:00", before: "17:00", time: "Sat 18:00", match: false},
+		{weekdays: weekend, after: "09:00", before: "17:00", time: "Mon 12:00", match: false},
+	}
+	// The first full week after the time synctest starts at
+	days := map[string]int{"Mon": 3, "Tue": 4, "Wed": 5, "Thu": 6, "Fri": 7, "Sat": 8, "Sun": 9}
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+
+	for _, test := range tests {
+		synctest.Test(t, func(t *testing.T) {
+			r, err := NewRoute("", "", nil, test.weekdays, test.before, test.after, "", "", "", "", "", new(TestResolver))
+			require.NoError(t, err)
+			tod, err := parseTimeOfDay(test.time[4:])
+			require.NoError(t, err)
+			time.Sleep(time.Until(time.Date(2000, time.January, days[test.time[:3]], tod.hour, tod.minute, 0, 0, time.Local)))
+
+			require.Equal(t, test.match, r.match(q, ClientInfo{}), "%+v", test)
+			r.Invert(true)
+			require.Equal(t, !test.match, r.match(q, ClientInfo{}), "inverted %+v", test)
+		})
+	}
+}
+
+func TestRouteInvalid(t *testing.T) {
+	type params struct {
+		name, class            string
+		types, weekdays        []string
+		before, after          string
+		source, ecsSource      string
+		dohPath, listener, sni string
+	}
+	for _, p := range []params{
+		{name: "("},
+		{class: "X"},
+		{types: []string{"A", "X"}},
+		{weekdays: []string{"mon", "monday"}},
+		{before: "noon"},
+		{before: "24:00"},
+		{before: "-1:00"},
+		{after: "12:60"},
+		{after: "12:-1"},
+		{after: "12:00:00"},
+		{source: "192.0.2.1"},
+		{ecsSource: "192.0.2.1"},
+		{dohPath: "("},
+		{listener: "("},
+		{sni: "("},
+	} {
+		_, err := NewRoute(p.name, p.class, p.types, p.weekdays, p.before, p.after, p.source, p.ecsSource, p.dohPath, p.listener, p.sni, new(TestResolver))
+		require.Error(t, err, "%+v", p)
+	}
+	_, err := NewRoute("", "", nil, nil, "", "", "", "", "", "", "", nil)
+	require.Error(t, err)
+}
+
+func TestRouteString(t *testing.T) {
+	r, err := NewRoute("", "", nil, nil, "", "", "", "", "", "", "", new(TestResolver))
+	require.NoError(t, err)
+	require.Equal(t, "(default)", r.String())
+
+	r, err = NewRoute("", "", nil, []string{"sat"}, "", "9", "192.0.2.0/24", "", "", "", "", new(TestResolver))
+	require.NoError(t, err)
+	require.Equal(t, "(source=192.0.2.0/24,weekdays=[Saturday],after=09:00)", r.String())
 }

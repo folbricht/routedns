@@ -173,9 +173,6 @@ func (r *route) Invert(value bool) {
 }
 
 func (r *route) String() string {
-	if r.isDefault() {
-		return "(default)"
-	}
 	var fragments []string
 	if len(r.types) > 0 {
 		var types []string
@@ -218,11 +215,10 @@ func (r *route) String() string {
 	if r.inverted {
 		fragments = append(fragments, "invert=true")
 	}
+	if len(fragments) == 0 {
+		return "(default)"
+	}
 	return "(" + strings.Join(fragments, ",") + ")"
-}
-
-func (r *route) isDefault() bool {
-	return r.class == 0 && len(r.types) == 0 && r.name == nil
 }
 
 func (r *route) matchType(typ uint16) bool {
