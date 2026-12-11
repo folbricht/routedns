@@ -49,12 +49,7 @@ func TestDNSListenerCompressesResponses(t *testing.T) {
 		{"tcp-edns-1232", "tcp", 1232},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			addr, err := getLnAddress()
-			require.NoError(t, err)
-			s := NewDNSListener("test-ln", addr, tc.network, ListenOptions{}, upstream)
-			go func() { _ = s.Start() }()
-			defer s.Stop()
-			time.Sleep(100 * time.Millisecond)
+			addr := startTestListener(t, tc.network, ListenOptions{}, false, upstream)
 
 			q := new(dns.Msg)
 			q.SetQuestion("video.example.com.", dns.TypeAAAA)

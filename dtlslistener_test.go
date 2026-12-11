@@ -16,35 +16,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDTLSListener(t *testing.T) {
-	upstream := new(TestResolver)
-
-	// Find a free port for the listener
-	addr, err := getLnAddress()
+func startTestDTLSListener(t *testing.T, opt DTLSListenerOptions, upstream Resolver) string {
+	t.Helper()
+	addr, err := getUDPLnAddress()
 	require.NoError(t, err)
-
-	// Create the listener
-	dtlsConfig, err := DTLSServerConfig("", "testdata/server.crt", "testdata/server.key", false, nil)
-	require.NoError(t, err)
-	s := NewDTLSListener("test-dtls-server", addr, DTLSListenerOptions{DTLSConfig: dtlsConfig}, upstream)
+	s := NewDTLSListener("test-dtls-server", addr, opt, upstream)
 	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
-
-	// Make a client talking to the listener
-	dtlsClientConfig, err := DTLSClientConfig("testdata/ca.crt", "", "", nil)
-	require.NoError(t, err)
-	c, err := NewDTLSClient("test-dtls-client", addr, DTLSClientOptions{DTLSConfig: dtlsClientConfig})
-	require.NoError(t, err)
-
-	// Send a query to the client. This should be proxied through the listener and hit the test resolver.
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	_, err = c.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-
-	// The upstream resolver should have seen the query
-	require.Equal(t, 1, upstream.HitCount())
+	t.Cleanup(func() { s.Stop() })
+	waitForListener(t, "udp", addr)
+	return addr
 }
 
 // A PSK handshake end-to-end, with no certificates on either side.
@@ -52,15 +32,9 @@ func TestDTLSListenerPSK(t *testing.T) {
 	key := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
 	upstream := new(TestResolver)
 
-	addr, err := getLnAddress()
-	require.NoError(t, err)
-
 	serverConfig, err := DTLSServerConfig("", "", "", false, &PSK{Key: key, Identity: "test-server"})
 	require.NoError(t, err)
-	s := NewDTLSListener("test-dtls-psk-server", addr, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
+	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
 
 	clientConfig, err := DTLSClientConfig("", "", "", &PSK{Key: key, Identity: "test-client"})
 	require.NoError(t, err)
@@ -77,17 +51,12 @@ func TestDTLSListenerPSK(t *testing.T) {
 // The key has to be verified, not just accepted, so a client with the wrong
 // one must not get an answer through.
 func TestDTLSListenerPSKMismatch(t *testing.T) {
+	t.Parallel() // Has to wait for timeouts
 	upstream := new(TestResolver)
-
-	addr, err := getLnAddress()
-	require.NoError(t, err)
 
 	serverConfig, err := DTLSServerConfig("", "", "", false, &PSK{Key: []byte{0x01, 0x02, 0x03, 0x04}, Identity: "test-server"})
 	require.NoError(t, err)
-	s := NewDTLSListener("test-dtls-psk-mismatch", addr, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
+	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
 
 	clientConfig, err := DTLSClientConfig("", "", "", &PSK{Key: []byte{0xff, 0xfe, 0xfd, 0xfc}, Identity: "test-client"})
 	require.NoError(t, err)
@@ -104,6 +73,7 @@ func TestDTLSListenerPSKMismatch(t *testing.T) {
 // Clients that don't complete the handshake are disconnected, and don't prevent
 // the listener from stopping.
 func TestDTLSListenerAbandonedHandshake(t *testing.T) {
+	t.Parallel() // Has to wait for timeouts
 	// Record the first packet of a handshake
 	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -123,7 +93,7 @@ func TestDTLSListenerAbandonedHandshake(t *testing.T) {
 	s := NewDTLSListener("test-dtls-abandoned", addr, DTLSListenerOptions{DTLSConfig: config}, new(TestResolver))
 	stopped := make(chan error, 1)
 	go func() { stopped <- s.Start() }()
-	time.Sleep(time.Second)
+	waitForListener(t, "udp", addr)
 
 	// The listener responds to the packet, which shows there's a connection, but gets
 	// nothing more from the client.
@@ -254,17 +224,11 @@ func TestDTLSClientServerName(t *testing.T) {
 	}, caCert, &key.PublicKey, ca.PrivateKey)
 	require.NoError(t, err)
 
-	addr, err := getLnAddress()
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
 	serverConfig, err := DTLSServerConfig("", "testdata/server.crt", "testdata/server.key", false, nil)
 	require.NoError(t, err)
 	serverConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{crt}, PrivateKey: key}}
-	s := NewDTLSListener("test-dtls-server-name", addr, DTLSListenerOptions{DTLSConfig: serverConfig}, new(TestResolver))
-	go s.Start()
-	defer s.Stop()
-	time.Sleep(time.Second)
+	_, port, err := net.SplitHostPort(startTestDTLSListener(t, DTLSListenerOptions{DTLSConfig: serverConfig}, new(TestResolver)))
+	require.NoError(t, err)
 
 	tests := map[string]struct {
 		host, bootstrap, serverName string

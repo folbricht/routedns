@@ -14,14 +14,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestODOHClientSimple(t *testing.T) {
-	d, err := NewODoHClient("test-odoh", "", "https://odoh.cloudflare-dns.com/dns-query", "", DoHClientOptions{})
+// The client gets the key to encrypt queries with from the target.
+func TestODoHClient(t *testing.T) {
+	addr, err := getLnAddress()
+	require.NoError(t, err)
+	serverConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
+	require.NoError(t, err)
+	upstream := new(TestResolver)
+	l, err := NewODoHListener("test-odoh", addr, ODoHListenerOptions{TLSConfig: serverConfig}, upstream)
+	require.NoError(t, err)
+	go l.Start()
+	defer l.Stop()
+	waitForListener(t, "tcp", addr)
+
+	clientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewODoHClient("test-odoh", "", "https://"+addr+ODOH_QUERY_PATH, "", DoHClientOptions{TLSConfig: clientConfig})
 	require.NoError(t, err)
 	q := new(dns.Msg)
-	q.SetQuestion("cloudflare.com.", dns.TypeA)
-	r, err := d.Resolve(q, ClientInfo{})
+	q.SetQuestion("example.com.", dns.TypeA)
+	a, err := d.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
-	require.NotEmpty(t, r.Answer)
+	require.Equal(t, q.Question, a.Question)
+	require.Equal(t, 1, upstream.HitCount())
 }
 
 // A client packs a copy and leaves the caller's message alone, because packing

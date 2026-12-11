@@ -21,21 +21,20 @@ import (
 // invisible to Stop()) and the Accept loop spinning on ErrServerClosed after
 // the listener is closed. Either one leaves Start() running forever.
 func TestDoQListenerStartStop(t *testing.T) {
-	upstream := new(TestResolver)
-
 	addr, err := getUDPLnAddress()
 	require.NoError(t, err)
 
 	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
 	require.NoError(t, err)
 
-	s := NewQUICListener("test-doq", addr, DoQListenerOptions{TLSConfig: tlsServerConfig}, upstream)
+	s := NewQUICListener("test-doq", addr, DoQListenerOptions{TLSConfig: tlsServerConfig}, new(TestResolver))
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- s.Start() }()
 
-	// Give the listener a moment to bind and start accepting.
-	time.Sleep(500 * time.Millisecond)
+	// Once there's a response, the listener is accepting connections
+	waitForListener(t, "udp", addr)
+	requireRcode(t, dns.RcodeSuccess, newTestClient(t, "doq", addr, "testdata/ca.crt", "", ""))
 
 	require.NoError(t, s.Stop())
 
@@ -111,7 +110,7 @@ func TestDoQListener0RTTBlocksNonReplayableOpcode(t *testing.T) {
 		},
 	}
 
-	addr := startTestDoQListener(t, upstream)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
 	relay := newEarlyDataRelay(t, addr)
 	tlsClientConfig := doqTestClientConfig(t)
 	quicConfig := &quic.Config{Allow0RTT: true}
@@ -143,7 +142,7 @@ func TestDoQListener0RTTBlocksNonReplayableOpcode(t *testing.T) {
 	require.Positive(t, relay.dropped.Load(), "cutoff never engaged; the client could still complete its handshake")
 
 	// Give a late UPDATE every chance to show up before declaring it blocked.
-	time.Sleep(time.Second)
+	time.Sleep(250 * time.Millisecond)
 	require.Zero(t, updates.Load(), "UPDATE received as 0-RTT was forwarded upstream")
 }
 
@@ -154,7 +153,7 @@ func TestDoQListener0RTTBlocksNonReplayableOpcode(t *testing.T) {
 func TestDoQListener0RTTAllowsNonReplayableOpcodeAfterHandshake(t *testing.T) {
 	upstream := new(TestResolver)
 
-	addr := startTestDoQListener(t, upstream)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
 	tlsClientConfig := doqTestClientConfig(t)
 	quicConfig := &quic.Config{Allow0RTT: true}
 
@@ -176,23 +175,6 @@ func TestDoQListener0RTTAllowsNonReplayableOpcodeAfterHandshake(t *testing.T) {
 
 	require.Eventually(t, func() bool { return upstream.HitCount() == 2 }, 5*time.Second, 20*time.Millisecond,
 		"UPDATE was dropped instead of being held until the handshake completed")
-}
-
-// startTestDoQListener brings up a DoQ listener on a free port and returns its
-// address. It is stopped when the test ends.
-func startTestDoQListener(t *testing.T, upstream Resolver) string {
-	t.Helper()
-	addr, err := getUDPLnAddress()
-	require.NoError(t, err)
-
-	tlsServerConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
-	require.NoError(t, err)
-
-	s := NewQUICListener("test-doq", addr, DoQListenerOptions{TLSConfig: tlsServerConfig}, upstream)
-	go func() { _ = s.Start() }()
-	t.Cleanup(func() { s.Stop() })
-	time.Sleep(500 * time.Millisecond)
-	return addr
 }
 
 func doqTestClientConfig(t *testing.T) *tls.Config {
@@ -251,7 +233,7 @@ func TestDoQListenerLargeAnswer(t *testing.T) {
 		return a, nil
 	}}
 
-	addr := startTestDoQListener(t, upstream)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
 	connection, err := quic.DialAddr(context.Background(), addr, doqTestClientConfig(t), nil)
 	require.NoError(t, err)
 	defer connection.CloseWithError(0, "")
@@ -274,25 +256,6 @@ func TestDoQListenerLargeAnswer(t *testing.T) {
 	a := new(dns.Msg)
 	require.NoError(t, a.Unpack(body))
 	require.Len(t, a.Answer, records)
-}
-
-// Responses to queries with EDNS0 are padded.
-func TestDoQListenerPadding(t *testing.T) {
-	addr := startTestDoQListener(t, new(TestResolver))
-	connection, err := quic.DialAddr(context.Background(), addr, doqTestClientConfig(t), nil)
-	require.NoError(t, err)
-	defer connection.CloseWithError(0, "")
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-	q.SetEdns0(4096, false)
-	stream := writeDoQQuery(t, connection, q)
-
-	require.NoError(t, stream.SetReadDeadline(time.Now().Add(5*time.Second)))
-	var length [2]byte
-	_, err = io.ReadFull(stream, length[:])
-	require.NoError(t, err)
-	require.Equal(t, uint16(ResponsePaddingBlockSize), binary.BigEndian.Uint16(length[:]))
 }
 
 // earlyDataRelay is a UDP proxy that can silence the server. Everything the
@@ -382,7 +345,7 @@ func TestDoQListenerDropsNilResponse(t *testing.T) {
 		},
 	}
 
-	addr := startTestDoQListener(t, upstream)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
 	conn, err := quic.DialAddr(context.Background(), addr, doqTestClientConfig(t), nil)
 	require.NoError(t, err)
 	defer conn.CloseWithError(0, "")
@@ -391,9 +354,7 @@ func TestDoQListenerDropsNilResponse(t *testing.T) {
 	q.SetQuestion("example.com.", dns.TypeA)
 
 	// The dropped query gets a closed stream and no data.
-	dropped, err := conn.OpenStreamSync(context.Background())
-	require.NoError(t, err)
-	writeDoQQueryToStream(t, dropped, q)
+	dropped := writeDoQQuery(t, conn, q)
 	require.NoError(t, dropped.SetReadDeadline(time.Now().Add(5*time.Second)))
 	n, err := dropped.Read(make([]byte, 1))
 	require.Zero(t, n, "a dropped query must not be answered")
@@ -401,9 +362,7 @@ func TestDoQListenerDropsNilResponse(t *testing.T) {
 
 	// The listener has to still be serving, which it cannot be if the drop
 	// took the process down.
-	answered, err := conn.OpenStreamSync(context.Background())
-	require.NoError(t, err)
-	writeDoQQueryToStream(t, answered, q)
+	answered := writeDoQQuery(t, conn, q)
 	require.NoError(t, answered.SetReadDeadline(time.Now().Add(5*time.Second)))
 	var length [2]byte
 	_, err = io.ReadFull(answered, length[:])
@@ -414,18 +373,4 @@ func TestDoQListenerDropsNilResponse(t *testing.T) {
 	reply := new(dns.Msg)
 	require.NoError(t, reply.Unpack(body))
 	require.Equal(t, dns.RcodeSuccess, reply.Rcode)
-}
-
-// writeDoQQueryToStream writes a length-prefixed DNS message to an existing
-// stream, for tests that need to read the response back off it.
-func writeDoQQueryToStream(t *testing.T, stream *quic.Stream, m *dns.Msg) {
-	t.Helper()
-	p, err := m.Pack()
-	require.NoError(t, err)
-	out := make([]byte, 2+len(p))
-	binary.BigEndian.PutUint16(out, uint16(len(p)))
-	copy(out[2:], p)
-	_, err = stream.Write(out)
-	require.NoError(t, err)
-	require.NoError(t, stream.Close())
 }

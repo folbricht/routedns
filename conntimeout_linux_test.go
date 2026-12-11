@@ -37,6 +37,7 @@ func hangingAddr(t *testing.T) string {
 // A connection attempt to an upstream that drops packets has to end at the
 // connect timeout, not run for as long as the kernel keeps retrying it.
 func TestConnectionAttemptTimeout(t *testing.T) {
+	t.Parallel() // Has to wait for timeouts
 	dot, err := NewDoTClient("test-hang-dot", "127.0.0.1:853", DoTClientOptions{})
 	require.NoError(t, err)
 	tcp, err := NewDNSClient("test-hang-tcp", "127.0.0.1:53", "tcp", DNSClientOptions{})

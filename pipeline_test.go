@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -19,26 +20,30 @@ func (d testDialer) Dial(address string) (*dns.Conn, error) {
 }
 
 func TestPipelineQueryTimeout(t *testing.T) {
-	df := func(address string) (*dns.Conn, error) {
-		time.Sleep(2 * time.Second)
-		return nil, errors.New("failed")
-	}
-	p := NewPipeline("test", "localhost:53", testDialer(df), time.Second, 0)
+	synctest.Test(t, func(t *testing.T) {
+		df := func(address string) (*dns.Conn, error) {
+			time.Sleep(2 * time.Second)
+			return nil, errors.New("failed")
+		}
+		p := NewPipeline("test", "localhost:53", testDialer(df), time.Second, 0)
+		defer func() { // Let the pipeline terminate
+			close(p.requests)
+			time.Sleep(2 * time.Second)
+		}()
 
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
 
-	// Send some queries to start the pipeline
-	_, _ = p.Resolve(q)
-	_, _ = p.Resolve(q)
+		// Send some queries to start the pipeline
+		_, _ = p.Resolve(q.Copy())
+		_, _ = p.Resolve(q.Copy())
 
-	// Record when we sent the query in order to tell how long it took
-	start := time.Now()
-	_, err := p.Resolve(q)
-
-	// Make sure we get a timeout error and it took the right amount to come back
-	require.ErrorAs(t, err, &QueryTimeoutError{})
-	require.WithinDuration(t, start.Add(time.Second), time.Now(), 10*time.Millisecond)
+		// Make sure we get a timeout error and it took the right amount to come back
+		start := time.Now()
+		_, err := p.Resolve(q.Copy())
+		require.ErrorAs(t, err, &QueryTimeoutError{})
+		require.Equal(t, time.Second, time.Since(start))
+	})
 }
 
 // Queries whose responses never arrive must not accumulate in the in-flight map.
