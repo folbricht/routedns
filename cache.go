@@ -190,7 +190,7 @@ func (r *Cache) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
 
 	// Flush the cache if the magic query name is received and flushing is enabled.
-	if r.FlushQuery != "" && r.FlushQuery == q.Question[0].Name {
+	if r.FlushQuery != "" && strings.EqualFold(r.FlushQuery, q.Question[0].Name) {
 		log.Info("flushing cache")
 		r.backend.Flush()
 		a := new(dns.Msg)
@@ -283,11 +283,11 @@ func (r *Cache) answerFromCache(q *dns.Msg) (*dns.Msg, bool, bool) {
 	if r.HardenBelowNXDOMAIN {
 		name := q.Question[0].Name
 		newQ := q.Copy()
-		fragments := strings.Split(name, ".")
-		for i := 1; i < len(fragments)-1; i++ {
-			newQ.Question[0].Name = strings.Join(fragments[i:], ".")
+		for i, end := dns.NextLabel(name, 0); !end; i, end = dns.NextLabel(name, i) {
+			newQ.Question[0].Name = name[i:]
 			if a, _, ok := r.backend.Lookup(newQ); ok {
-				if a.Rcode == dns.RcodeNameError {
+				// With a CNAME in the answer, it's the target that doesn't exist
+				if a.Rcode == dns.RcodeNameError && len(a.Answer) == 0 {
 					return nxdomain(q), false, true
 				}
 				break
@@ -312,7 +312,7 @@ func (r *Cache) storeInCache(query, answer *dns.Msg) {
 	case dns.RcodeSuccess, dns.RcodeNameError, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError:
 		if ok {
 			item.Expiry = now.Add(time.Duration(min) * time.Second)
-			item.PrefetchEligible = min > r.CacheOptions.PrefetchEligible
+			item.PrefetchEligible = min >= r.CacheOptions.PrefetchEligible
 		} else {
 			item.Expiry = now.Add(time.Duration(r.NegativeTTL) * time.Second)
 		}

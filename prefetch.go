@@ -68,41 +68,7 @@ func newPrefetchWithShards(id string, resolver Resolver, opt PrefetchOptions, sh
 		MaxSize: uint(opt.PrefetchMaxItems),
 		Shards:  queryShards,
 	},
-		func(ctx context.Context, key string) (val *dns.Msg, ttl time.Duration) {
-			// Check if the query is still eligible for prefetch by looking it up in the nameCache
-			v, _ := r.nameCache.Get(key)
-			if v == nil || v.Load() < r.options.PrefetchThreshold {
-				// No longer eligible for prefetch
-				return
-			}
-
-			// Grab the query from the query cache
-			q, _ := r.queryCache.Get(key)
-			if q == nil {
-				return
-			}
-			ci := ClientInfo{Listener: "prefetch"}
-			logger(r.id, q, ci).Debug("prefetching")
-
-			// Send the query again, the response should be cached by the resolver.
-			// A nil response with no error means the query was dropped.
-			answer, err := r.resolver.Resolve(q, ci)
-			if err != nil || answer == nil {
-				return
-			}
-
-			// Check the response can be used for prefetch
-			if (answer.Rcode != dns.RcodeSuccess) || answer.Truncated {
-				return
-			}
-			min, ok := minTTL(answer)
-			if !ok || min < 2 {
-				return
-			}
-
-			newTTL := time.Duration(time.Duration(min) * time.Second)
-			return q, newTTL
-		},
+		r.refresh,
 	)
 
 	return r
@@ -149,6 +115,43 @@ func (r *Prefetch) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		r.queryCache.Put(key, prefetchQ, ttl)
 	}
 	return answer, err
+}
+
+// refresh is called for queries whose response has expired. It sends them again if they're
+// still requested frequently. Returns the query and the TTL of the response, or nil if it
+// should no longer be prefetched.
+func (r *Prefetch) refresh(_ context.Context, key string) (*dns.Msg, time.Duration) {
+	// Check if the query is still eligible for prefetch by looking it up in the nameCache
+	v, _ := r.nameCache.Get(key)
+	if v == nil || v.Load() < r.options.PrefetchThreshold {
+		// No longer eligible for prefetch
+		return nil, 0
+	}
+
+	// Grab the query from the query cache
+	q, _ := r.queryCache.Get(key)
+	if q == nil {
+		return nil, 0
+	}
+	ci := ClientInfo{Listener: "prefetch"}
+	logger(r.id, q, ci).Debug("prefetching")
+
+	// Send the query again, the response should be cached by the resolver.
+	// A nil response with no error means the query was dropped.
+	answer, err := r.resolver.Resolve(q, ci)
+	if err != nil || answer == nil {
+		return nil, 0
+	}
+
+	// Check the response can be used for prefetch
+	if (answer.Rcode != dns.RcodeSuccess) || answer.Truncated {
+		return nil, 0
+	}
+	min, ok := minTTL(answer)
+	if !ok || min < 2 {
+		return nil, 0
+	}
+	return q, time.Duration(min) * time.Second
 }
 
 func (r *Prefetch) String() string {
