@@ -10,7 +10,9 @@ import (
 func TestResponseBlocklistName(t *testing.T) {
 	domains, err := NewDomainDB("testlist", NewStaticLoader([]string{".evil.test"}))
 	require.NoError(t, err)
-	regexps, err := NewRegexpDB("testlist", NewStaticLoader([]string{`evil`, `alpn=h3`}))
+	regexps, err := NewRegexpDB("testlist", NewStaticLoader([]string{`evil`, `alpn=h3`, `^\.$`}))
+	require.NoError(t, err)
+	multi, err := NewMultiDB(domains, regexps)
 	require.NoError(t, err)
 
 	tests := map[string]struct {
@@ -32,17 +34,22 @@ func TestResponseBlocklistName(t *testing.T) {
 		"authority":  {records: testRecords{ns: []string{"SOA a.evil.test. mbox. 1 2 3 4 5"}}, blocked: ".evil.test"},
 		"additional": {records: testRecords{extra: []string{"NS a.evil.test."}}, blocked: ".evil.test"},
 
-		"https alias":            {records: testRecords{answer: []string{"HTTPS 0 a.evil.test."}}, blocked: ".evil.test"},
-		"https":                  {records: testRecords{answer: []string{"HTTPS 1 a.evil.test. alpn=h2"}}, blocked: ".evil.test"},
-		"https, no match":        {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}},
-		"https, parameter":       {records: testRecords{answer: []string{"HTTPS 1 . port=1 alpn=h3"}}, db: regexps, blocked: "alpn=h3"},
-		"https, other parameter": {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}, db: regexps},
-		"svcb":                   {records: testRecords{answer: []string{"SVCB 1 a.evil.test. alpn=h2"}}, blocked: ".evil.test"},
+		"https alias":                      {records: testRecords{answer: []string{"HTTPS 0 a.evil.test."}}, blocked: ".evil.test"},
+		"https":                            {records: testRecords{answer: []string{"HTTPS 1 a.evil.test. alpn=h2"}}, blocked: ".evil.test"},
+		"https, no match":                  {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}},
+		"https, parameter":                 {records: testRecords{answer: []string{"HTTPS 1 . port=1 alpn=h3"}}, db: regexps, blocked: "alpn=h3"},
+		"https, other parameter":           {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}, db: regexps},
+		"https, name parameter":            {records: testRecords{answer: []string{"HTTPS 1 good.test. key65000=a.evil.test"}}},
+		"https, multiple lists, name":      {records: testRecords{answer: []string{"HTTPS 1 a.evil.test. alpn=h2"}}, db: multi, blocked: ".evil.test"},
+		"https, multiple lists, parameter": {records: testRecords{answer: []string{"HTTPS 1 . alpn=h3"}}, db: multi, blocked: "alpn=h3"},
+		"https, multiple lists, no match":  {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2"}}, db: multi},
+		"svcb":                             {records: testRecords{answer: []string{"SVCB 1 a.evil.test. alpn=h2"}}, blocked: ".evil.test"},
 
-		"inverted, match":    {inverted: true, records: testRecords{answer: []string{"CNAME a.evil.test.", "HTTPS 1 a.evil.test. alpn=h2"}}},
-		"inverted, no match": {inverted: true, records: testRecords{answer: []string{"CNAME a.evil.test.", "CNAME good.test."}}, blocked: "none"},
-		"inverted, https":    {inverted: true, records: testRecords{answer: []string{"HTTPS 1 good.test. alpn=h2"}}, blocked: "none"},
-		"inverted, no names": {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1"}}},
+		"inverted, match":           {inverted: true, records: testRecords{answer: []string{"CNAME a.evil.test.", "HTTPS 1 a.evil.test. alpn=h2"}}},
+		"inverted, no match":        {inverted: true, records: testRecords{answer: []string{"CNAME a.evil.test.", "CNAME good.test."}}, blocked: "none"},
+		"inverted, https":           {inverted: true, records: testRecords{answer: []string{"HTTPS 1 good.test. alpn=h2"}}, blocked: "none"},
+		"inverted, https parameter": {inverted: true, records: testRecords{answer: []string{"HTTPS 1 good.test. key65000=a.evil.test"}}, blocked: "none"},
+		"inverted, no names":        {inverted: true, records: testRecords{answer: []string{"A 192.0.2.1"}}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
