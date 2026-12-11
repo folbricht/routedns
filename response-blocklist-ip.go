@@ -131,9 +131,9 @@ func (r *ResponseBlocklistIP) blockIfMatch(query, answer *dns.Msg, ci ClientInfo
 }
 
 func (r *ResponseBlocklistIP) filterMatch(query, answer *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-	answer.Answer = r.filterRR(query, ci, answer.Answer)
+	filtered := r.filterRR(query, ci, answer.Answer)
 	// If there's nothing left after applying the filter, return NXDOMAIN or send to the alternative resolver
-	if len(answer.Answer) == 0 {
+	if len(filtered) == 0 && len(answer.Answer) > 0 {
 		log := Log.With("qname", qName(query))
 		if r.BlocklistResolver != nil {
 			log.Debug("no answers after filtering, forwarding to blocklist-resolver", slog.String("resolver", r.BlocklistResolver.String()))
@@ -142,6 +142,7 @@ func (r *ResponseBlocklistIP) filterMatch(query, answer *dns.Msg, ci ClientInfo)
 		log.Debug("no answers after filtering, blocking response")
 		return nxdomain(query), nil
 	}
+	answer.Answer = filtered
 	answer.Ns = r.filterRR(query, ci, answer.Ns)
 	answer.Extra = r.filterRR(query, ci, answer.Extra)
 	return answer, nil

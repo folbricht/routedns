@@ -78,7 +78,7 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 	msg.Question = make([]dns.Question, 1)
 	for _, records := range [][]dns.RR{answer.Answer, answer.Ns, answer.Extra} {
 		for _, rr := range records {
-			var name string
+			var name, target string
 			switch r := rr.(type) {
 			case *dns.CNAME:
 				name = r.Target
@@ -91,18 +91,23 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 			case *dns.SRV:
 				name = r.Target
 			case *dns.HTTPS:
-				name = svcbString(&r.SVCB)
+				name, target = svcbString(&r.SVCB), r.Target
 			case *dns.TXT:
 				name = strings.Join(r.Txt, " ")
 			case *dns.SVCB:
-				name = svcbString(r)
+				name, target = svcbString(r), r.Target
 			case *dns.SOA:
 				name = r.Ns
 			default:
 				continue
 			}
 			msg.Question[0].Name = name
-			if rule, ok := r.match(msg); ok != r.Inverted {
+			rule, ok := r.match(msg)
+			if !ok && target != "" { // Rules for names don't match if there are parameters
+				msg.Question[0].Name = target
+				rule, ok = r.match(msg)
+			}
+			if ok != r.Inverted {
 				log := logger(r.id, query, ci).With("rule", rule.GetRule())
 				if r.BlocklistResolver != nil {
 					log.Debug("blocklist match, forwarding to blocklist-resolver", "resolver", r.BlocklistResolver)
