@@ -30,6 +30,16 @@ jobs:
     - name: Test
       run: go test -race ./...
 
+    # Some release targets are 32-bit, and 386 is one that runs here.
+    - name: Test on 32-bit
+      run: go test ./...
+      env:
+        GOARCH: "386"
+
+    # These are skipped without the privileges to create network namespaces.
+    - name: Test network namespaces
+      run: go test -exec sudo -run NetNS .
+
     # The reduced release builds replace the Redis backend and the Lua
     # resolver with stubs. Nothing else exercises those, so build and test
     # them here or they break unnoticed.
