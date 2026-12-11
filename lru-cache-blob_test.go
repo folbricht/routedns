@@ -20,6 +20,7 @@ func blobTestKey() lruKey {
 		Do:       true,
 		CD:       true,
 		ECSMask:  24,
+		NoRD:     true,
 	}
 }
 
@@ -55,6 +56,7 @@ func TestBlobKeyComparisonCoversEveryField(t *testing.T) {
 		"do":       func(k *lruKey) { k.Do = false },
 		"cd":       func(k *lruKey) { k.CD = false },
 		"ecs mask": func(k *lruKey) { k.ECSMask = 16 },
+		"no rd":    func(k *lruKey) { k.NoRD = false },
 	}
 	for name, mutate := range differs {
 		t.Run(name, func(t *testing.T) {

@@ -26,6 +26,10 @@ func TestRedisKeyFromQuery(t *testing.T) {
 	}
 	require.NotEqual(t, b.keyFromQuery(queryCD(false)), b.keyFromQuery(queryCD(true)), "CD=0 and CD=1 queries produced the same Redis cache key")
 
+	noRD := queryCD(false)
+	noRD.RecursionDesired = false
+	require.NotEqual(t, b.keyFromQuery(queryCD(false)), b.keyFromQuery(noRD), "RD=0 and RD=1 queries produced the same Redis cache key")
+
 	queryECS := func(mask uint8) *dns.Msg {
 		q := new(dns.Msg)
 		q.SetQuestion("example.com.", dns.TypeA)

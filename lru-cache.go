@@ -40,6 +40,11 @@ type lruKey struct {
 	Do       bool
 	CD       bool  // RFC 4035 §4.7 / RFC 6840 §5.9: CD=1 responses are unvalidated and must not be served to CD=0 clients
 	ECSMask  uint8 // ECS source prefix length; responses with differing scope must not collide
+
+	// Query without RD. Resolvers refuse those or respond with just what they have already, which
+	// must not be served to clients that asked for recursion. Keys of regular queries don't have
+	// it, so it doesn't affect records in existing cache files.
+	NoRD bool `json:",omitempty"`
 }
 
 type cacheAnswer struct {
@@ -300,6 +305,9 @@ func (k lruKey) string() string {
 	if k.CD {
 		fixed[5] |= 2
 	}
+	if k.NoRD {
+		fixed[5] |= 4
+	}
 	binary.BigEndian.PutUint16(fixed[6:8], uint16(len(k.Net)))
 
 	var b strings.Builder
@@ -314,7 +322,7 @@ func lruKeyFromQuery(q *dns.Msg) lruKey {
 	question := q.Question[0]
 	// disregard case of the question name when storing
 	question.Name = strings.ToLower(question.Name)
-	key := lruKey{Question: question, CD: q.CheckingDisabled}
+	key := lruKey{Question: question, CD: q.CheckingDisabled, NoRD: !q.RecursionDesired}
 
 	edns0 := q.IsEdns0()
 	if edns0 != nil {

@@ -448,6 +448,56 @@ func TestRoundRobinShuffle(t *testing.T) {
 	require.Equal(t, net.IP{0, 0, 0, 2}, a2.A)
 }
 
+// The response to something other than a regular query must not be used for those.
+func TestCacheOtherQueries(t *testing.T) {
+	tests := map[string]struct {
+		modify func(q *dns.Msg)
+		cached bool
+	}{
+		"query":  {func(q *dns.Msg) {}, true},
+		"no rd":  {func(q *dns.Msg) { q.RecursionDesired = false }, true},
+		"notify": {func(q *dns.Msg) { q.Opcode = dns.OpcodeNotify }, false},
+		"update": {func(q *dns.Msg) { q.Opcode = dns.OpcodeUpdate }, false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					a := new(dns.Msg)
+					if q.Opcode != dns.OpcodeQuery || !q.RecursionDesired {
+						return a.SetRcode(q, dns.RcodeRefused), nil
+					}
+					return a.SetReply(q), nil
+				},
+			}
+			c := NewCache("test-cache", r, CacheOptions{})
+
+			other := new(dns.Msg)
+			other.SetQuestion("example.com.", dns.TypeA)
+			test.modify(other)
+			regular := new(dns.Msg)
+			regular.SetQuestion("example.com.", dns.TypeA)
+
+			for range 2 {
+				_, err := c.Resolve(other, ClientInfo{})
+				require.NoError(t, err)
+			}
+			require.Equal(t, test.cached, r.HitCount() == 1)
+			a, err := c.Resolve(regular, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeSuccess, a.Rcode)
+			require.Equal(t, dns.OpcodeQuery, a.Opcode)
+
+			// Same the other way around
+			hits := r.HitCount()
+			a, err = c.Resolve(other, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, other.Opcode, a.Opcode)
+			require.Equal(t, test.cached, r.HitCount() == hits)
+		})
+	}
+}
+
 // Truncated responses should not be cached
 func TestCacheNoTruncated(t *testing.T) {
 	var ci ClientInfo

@@ -250,6 +250,10 @@ func (b *redisBackend) keyFromQuery(q *dns.Msg) string {
 	if q.CheckingDisabled {
 		key.WriteString("cd")
 	}
+	// Likewise for responses to queries that didn't ask for recursion, see lruKey.
+	if !q.RecursionDesired {
+		key.WriteString("nord")
+	}
 	key.WriteByte(':')
 
 	edns0 := q.IsEdns0()

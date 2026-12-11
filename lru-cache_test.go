@@ -205,6 +205,9 @@ func TestLRUKeyString(t *testing.T) {
 		"long name": query(strings.Repeat("a.", 100)+"com.", dns.TypeA, dns.ClassINET, false, false, "", 0),
 	}
 
+	cases["no rd"] = query("example.com.", dns.TypeA, dns.ClassINET, false, false, "", 0)
+	cases["no rd"].RecursionDesired = false
+
 	seen := make(map[string]string, len(cases))
 	for name, q := range cases {
 		key := lruKeyFromQuery(q).string()
