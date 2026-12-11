@@ -10,60 +10,56 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A query without a client IP (internal DNSSEC/prefetch lookups, anonymous
-// ODoH) must not crash a CIDR client-blocklist that contains an IPv6 prefix.
-// See: nil SourceIP previously panicked in the IPv6 trie.
-func TestClientBlocklistNilSourceIP(t *testing.T) {
-	loader := NewStaticLoader([]string{
-		"127.0.0.0/24",
-		"2a03:2880:f101:83::0/64",
-	})
-	db, err := NewCidrDB("testlist", loader)
-	require.NoError(t, err)
-
-	r := &TestResolver{}
-	b, err := NewClientBlocklist("test-cb", r, ClientBlocklistOptions{BlocklistDB: db})
-	require.NoError(t, err)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	// ClientInfo{} has a nil SourceIP. This must pass through to the
-	// inner resolver instead of panicking.
-	a, err := b.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	require.NotNil(t, a)
-	require.Equal(t, 1, r.HitCount())
-}
-
-// A query carrying a blocked client IP is still refused (normal behavior
-// unchanged by the nil guard).
+// Queries without a client IP (internal DNSSEC/prefetch lookups, ODoH) are never blocked.
 func TestClientBlocklistMatch(t *testing.T) {
-	loader := NewStaticLoader([]string{
+	db, err := NewCidrDB("testlist", NewStaticLoader([]string{
 		"192.168.0.0/16",
 		"2a03:2880:f101:83::0/64",
-	})
-	db, err := NewCidrDB("testlist", loader)
+	}))
 	require.NoError(t, err)
 
-	r := &TestResolver{}
-	b, err := NewClientBlocklist("test-cb", r, ClientBlocklistOptions{BlocklistDB: db})
-	require.NoError(t, err)
+	tests := []struct {
+		ip       string // No client IP if empty
+		inverted bool
+		blocked  bool
+	}{
+		{"192.168.1.1", false, true},
+		{"2a03:2880:f101:83::1", false, true},
+		{"10.0.0.1", false, false},
+		{"", false, false},
+		{"192.168.1.1", true, false},
+		{"2a03:2880:f101:83::1", true, false},
+		{"10.0.0.1", true, true},
+		{"", true, false},
+	}
+	for _, test := range tests {
+		for _, withResolver := range []bool{false, true} {
+			r, blocklistResolver := new(TestResolver), new(TestResolver)
+			opt := ClientBlocklistOptions{BlocklistDB: db, Inverted: test.inverted}
+			if withResolver {
+				opt.BlocklistResolver = blocklistResolver
+			}
+			b, err := NewClientBlocklist("test-cb", r, opt)
+			require.NoError(t, err)
 
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := b.Resolve(q, ClientInfo{SourceIP: net.ParseIP(test.ip)})
+			require.NoError(t, err)
 
-	// Blocked client -> REFUSED, inner resolver not called.
-	a, err := b.Resolve(q, ClientInfo{SourceIP: net.ParseIP("192.168.1.1")})
-	require.NoError(t, err)
-	require.Equal(t, dns.RcodeRefused, a.Rcode)
-	require.Equal(t, 0, r.HitCount())
-
-	// Allowed client -> passed through.
-	a, err = b.Resolve(q, ClientInfo{SourceIP: net.ParseIP("10.0.0.1")})
-	require.NoError(t, err)
-	require.NotNil(t, a)
-	require.Equal(t, 1, r.HitCount())
+			var hits, blocklistHits int
+			switch {
+			case !test.blocked:
+				hits = 1
+			case withResolver:
+				blocklistHits = 1
+			default:
+				require.Equal(t, dns.RcodeRefused, a.Rcode)
+			}
+			require.Equal(t, hits, r.HitCount(), "%+v", test)
+			require.Equal(t, blocklistHits, blocklistResolver.HitCount(), "%+v", test)
+		}
+	}
 }
 
 // With use-ecs, the last ECS option is the one that counts. A client could have sent its own
