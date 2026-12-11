@@ -136,7 +136,7 @@ func TestCacheTTL(t *testing.T) {
 		"no records, default":    {ttl: 60},
 		"nxdomain":               {opt: opt, rcode: dns.RcodeNameError, ns: []uint32{60}, ttl: 60, eligible: true},
 		"nxdomain, no records":   {opt: opt, rcode: dns.RcodeNameError, ttl: 30},
-		"formerr":                {opt: opt, rcode: dns.RcodeFormatError, ttl: 30},
+		"formerr":                {opt: opt, rcode: dns.RcodeFormatError, ttl: notCached},
 		"notimp":                 {opt: opt, rcode: dns.RcodeNotImplemented, ttl: 30},
 		"rcode limit":            {opt: opt, rcode: dns.RcodeRefused, ns: []uint32{60}, ttl: 10, eligible: true},
 		"rcode limit, lower ttl": {opt: opt, rcode: dns.RcodeRefused, ns: []uint32{5}, ttl: 5},

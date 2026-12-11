@@ -309,8 +309,9 @@ func (r *Cache) storeInCache(query, answer *dns.Msg) {
 	min, ok := minTTL(answer)
 
 	// Calculate expiry for the whole record. Negative answers may not have a SOA to use the TTL from.
+	// FORMERR is about how a query was put together rather than what it asked for, so it isn't cached.
 	switch answer.Rcode {
-	case dns.RcodeSuccess, dns.RcodeNameError, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError:
+	case dns.RcodeSuccess, dns.RcodeNameError, dns.RcodeRefused, dns.RcodeNotImplemented:
 		if ok {
 			item.Expiry = now.Add(time.Duration(min) * time.Second)
 			item.PrefetchEligible = min >= r.CacheOptions.PrefetchEligible

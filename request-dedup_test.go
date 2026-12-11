@@ -97,12 +97,13 @@ func TestRequestDedupKey(t *testing.T) {
 
 		// Never combined with others, not even the same ones
 		update := query(func(q *dns.Msg) { q.Opcode = dns.OpcodeUpdate })
+		twoQuestions := query(func(q *dns.Msg) { q.Question = append(q.Question, q.Question[0]) })
 		hits := r.HitCount()
-		for _, q := range []*dns.Msg{queries[0], update, update} {
+		for _, q := range []*dns.Msg{queries[0], update, update, twoQuestions, twoQuestions} {
 			wg.Go(func() { g.Resolve(q, ClientInfo{}) })
 		}
 		wg.Wait()
-		require.Equal(t, hits+3, r.HitCount())
+		require.Equal(t, hits+5, r.HitCount())
 	})
 }
 
