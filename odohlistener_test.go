@@ -87,6 +87,21 @@ func TestODoHListenerDrop(t *testing.T) {
 	require.Equal(t, drops+1, metrics.drop.Value())
 }
 
+// Queries that can't be decrypted.
+func TestODoHListenerInvalidQuery(t *testing.T) {
+	upstream := new(TestResolver)
+	l, err := NewODoHListener("test-odoh-invalid", ":8443", ODoHListenerOptions{TLSConfig: new(tls.Config)}, upstream)
+	require.NoError(t, err)
+	for _, body := range invalidODoHMessages {
+		r := httptest.NewRequest(http.MethodPost, ODOH_QUERY_PATH, bytes.NewReader(body))
+		r.Header.Set("Content-Type", ODOH_CONTENT_TYPE)
+		w := httptest.NewRecorder()
+		l.ODoHqueryHandler(w, r)
+		require.Equal(t, http.StatusBadRequest, w.Code, "%x", body)
+	}
+	require.Equal(t, 0, upstream.HitCount())
+}
+
 // All of the endpoints are only available to clients in the allowed networks.
 func TestODoHListenerAllowedNet(t *testing.T) {
 	_, allowed, err := net.ParseCIDR("10.0.0.0/8")

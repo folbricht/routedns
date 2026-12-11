@@ -1,10 +1,14 @@
 package rdns
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,7 +84,7 @@ func TestODoHClientPadding(t *testing.T) {
 	for _, name := range []string{"a.", "a.much.longer.name.example.com."} {
 		q := new(dns.Msg)
 		q.SetQuestion(name, dns.TypeA)
-		msg, _, err := d.buildTargetQuery(q)
+		msg, _, err := d.buildTargetQuery(context.Background(), q)
 		require.NoError(t, err)
 		sizes = append(sizes, len(msg.Marshal()))
 
@@ -129,5 +133,103 @@ func TestODoHClientResponseQuestion(t *testing.T) {
 			_, err = d.Resolve(q, ClientInfo{})
 			require.Equal(t, test.valid, err == nil)
 		})
+	}
+}
+
+// The target is slow to respond to the request for its key. Queries time out, but not the
+// request so later ones have the key.
+func TestODoHClientTargetTimeout(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+
+	var requests atomic.Int32
+	respond := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		select {
+		case <-respond:
+			_, _ = w.Write(configs.Marshal())
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	const timeout = 200 * time.Millisecond
+	d, err := NewODoHClient("test-odoh", "", srv.URL+ODOH_QUERY_PATH, "", DoHClientOptions{
+		TLSConfig:    &tls.Config{InsecureSkipVerify: true},
+		QueryTimeout: timeout,
+	})
+	require.NoError(t, err)
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err := d.Resolve(q, ClientInfo{})
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		})
+	}
+	wg.Wait()
+	require.Less(t, time.Since(start), 5*timeout) // one at a time takes 10x
+
+	close(respond)
+	config, err := d.getTargetConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, kp.Config, *config)
+	require.Equal(t, int32(1), requests.Load())
+}
+
+// The target fails to provide its key.
+func TestODoHClientTargetError(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+
+	for status, body := range map[int][]byte{
+		http.StatusNotFound: configs.Marshal(),
+		http.StatusOK:       {0, 4, 0xff, 1, 0, 0},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write(body)
+		}))
+		defer srv.Close()
+		d, err := NewODoHClient("test-odoh", "", srv.URL+ODOH_QUERY_PATH, "", DoHClientOptions{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
+		require.NoError(t, err)
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		_, err = d.Resolve(q, ClientInfo{})
+		require.ErrorContains(t, err, "failed to load ODoH config")
+	}
+}
+
+func TestODoHClientInvalidTargetConfig(t *testing.T) {
+	for _, config := range []string{"not hex", "00", "0004ff010000"} {
+		_, err := NewODoHClient("test-odoh", "", "https://target.example.com/dns-query", config, DoHClientOptions{})
+		require.ErrorContains(t, err, "target-config")
+	}
+}
+
+// Responses that can't be decrypted.
+func TestODoHClientInvalidResponse(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+
+	for _, body := range invalidODoHMessages {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ODOH_CONTENT_TYPE)
+			_, _ = w.Write(body)
+		}))
+		defer srv.Close()
+		d, err := NewODoHClient("test-odoh", srv.URL+"/proxy", "https://target.example.com/dns-query",
+			hex.EncodeToString(configs.Marshal()), DoHClientOptions{})
+		require.NoError(t, err)
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		_, err = d.Resolve(q, ClientInfo{})
+		require.Error(t, err, "%x", body)
 	}
 }
