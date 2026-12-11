@@ -145,6 +145,11 @@ func DialInNetNS(ns *NetNS, network, address string, dialer *net.Dialer) (net.Co
 	if ns.usesXSocket() {
 		return nil, fmt.Errorf("xsocket dial must be handled by the caller, not DialInNetNS")
 	}
+	if ns.isSet() {
+		d := *dialer
+		d.FallbackDelay = noFallbackDelay
+		dialer = &d
+	}
 	var conn net.Conn
 	err := RunInNetNS(ns, func() error {
 		var e error

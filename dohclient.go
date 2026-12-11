@@ -376,6 +376,9 @@ func dohTcpTransport(opt DoHClientOptions) (http.RoundTripper, error) {
 				return dialXSocket(opt.NetNS.XSocket, network, addr, opt.SocketOptions, localAddr, connectTimeout)
 			}
 			d := net.Dialer{Timeout: connectTimeout, LocalAddr: &net.TCPAddr{IP: localAddr}, Control: opt.SocketOptions.dialerControl()}
+			if opt.NetNS.isSet() {
+				d.FallbackDelay = noFallbackDelay
+			}
 			var conn net.Conn
 			err := RunInNetNS(opt.NetNS, func() error {
 				var e error

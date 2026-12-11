@@ -18,6 +18,11 @@ const defaultQueryTimeout = 2 * time.Second
 // timeout, since a connection outlives the query that asked for it.
 const connectTimeout = 5 * time.Second
 
+// noFallbackDelay is the FallbackDelay for a net.Dialer used in a network namespace. It keeps
+// it from connecting to the IPv4 and IPv6 addresses of a host at the same time, which would
+// be done by other threads that aren't in the namespace.
+const noFallbackDelay = -1
+
 // Tear down an upstream connection if nothing has been received for this long,
 // unless the resolver configures its own.
 const defaultIdleTimeout = 10 * time.Second
