@@ -14,6 +14,7 @@ type dedupKey struct {
 	qclass      uint16
 	do          bool
 	cd          bool
+	rd          bool
 	ecs_ipv4    uint32
 	ecs_ipv6_hi uint64
 	ecs_ipv6_lo uint64
@@ -49,6 +50,12 @@ func NewRequestDedup(id string, resolver Resolver) *requestDedup {
 }
 
 func (r *requestDedup) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+	// Only combine regular queries with a single question. Anything else, like NOTIFY, can't be
+	// told apart by its (first) question.
+	if len(q.Question) > 1 || q.Opcode != dns.OpcodeQuery {
+		return r.resolver.Resolve(q, ci)
+	}
+
 	var (
 		ecsIPv4              uint32
 		ecsIPv6Lo, ecsIPv6Hi uint64
@@ -82,6 +89,7 @@ func (r *requestDedup) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		qclass:      q.Question[0].Qclass,
 		do:          do,
 		cd:          q.CheckingDisabled,
+		rd:          q.RecursionDesired,
 		ecs_ipv4:    ecsIPv4,
 		ecs_ipv6_hi: ecsIPv6Hi,
 		ecs_ipv6_lo: ecsIPv6Lo,

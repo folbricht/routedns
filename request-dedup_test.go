@@ -65,6 +65,7 @@ func TestRequestDedupKey(t *testing.T) {
 		query(func(q *dns.Msg) { q.Question[0].Qtype = dns.TypeAAAA }),
 		query(func(q *dns.Msg) { q.Question[0].Qclass = dns.ClassCHAOS }),
 		query(func(q *dns.Msg) { q.CheckingDisabled = true }),
+		query(func(q *dns.Msg) { q.RecursionDesired = false }),
 		query(func(q *dns.Msg) { q.SetEdns0(4096, true) }),
 		ecs(1, "192.0.2.0", 24),
 		ecs(1, "192.0.2.0", 25),
@@ -93,6 +94,16 @@ func TestRequestDedupKey(t *testing.T) {
 		}
 		wg.Wait()
 		require.Equal(t, len(queries), r.HitCount())
+
+		// Never combined with others, not even the same ones
+		update := query(func(q *dns.Msg) { q.Opcode = dns.OpcodeUpdate })
+		twoQuestions := query(func(q *dns.Msg) { q.Question = append(q.Question, q.Question[0]) })
+		hits := r.HitCount()
+		for _, q := range []*dns.Msg{queries[0], update, update, twoQuestions, twoQuestions} {
+			wg.Go(func() { g.Resolve(q, ClientInfo{}) })
+		}
+		wg.Wait()
+		require.Equal(t, hits+5, r.HitCount())
 	})
 }
 

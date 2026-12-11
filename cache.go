@@ -182,8 +182,9 @@ func NewCache(id string, resolver Resolver, opt CacheOptions) *Cache {
 func (r *Cache) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	// While multiple questions in one DNS message is part of the standard,
 	// it's not actually supported by servers. If we do get one of those,
-	// just pass it through and bypass caching.
-	if len(q.Question) > 1 {
+	// just pass it through and bypass caching. The same goes for anything that
+	// isn't a query, like NOTIFY, since the cache doesn't tell them apart.
+	if len(q.Question) > 1 || q.Opcode != dns.OpcodeQuery {
 		return r.resolver.Resolve(q, ci)
 	}
 
@@ -308,8 +309,9 @@ func (r *Cache) storeInCache(query, answer *dns.Msg) {
 	min, ok := minTTL(answer)
 
 	// Calculate expiry for the whole record. Negative answers may not have a SOA to use the TTL from.
+	// FORMERR is about how a query was put together rather than what it asked for, so it isn't cached.
 	switch answer.Rcode {
-	case dns.RcodeSuccess, dns.RcodeNameError, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError:
+	case dns.RcodeSuccess, dns.RcodeNameError, dns.RcodeRefused, dns.RcodeNotImplemented:
 		if ok {
 			item.Expiry = now.Add(time.Duration(min) * time.Second)
 			item.PrefetchEligible = min >= r.CacheOptions.PrefetchEligible

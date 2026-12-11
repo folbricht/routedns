@@ -24,7 +24,7 @@ import (
 //	1      meta flags (prefetch-eligible)
 //	2..9   timestamp, unix nanoseconds
 //	10..17 expiry, unix nanoseconds
-//	18     key flags (DO, CD)          <- key region starts
+//	18     key flags (DO, CD, no RD)   <- key region starts
 //	19..20 qtype
 //	21..22 qclass
 //	23     ECS source prefix length
@@ -65,8 +65,9 @@ const (
 const (
 	blobMetaPrefetchEligible = 1 << 0
 
-	blobKeyDo = 1 << 0
-	blobKeyCD = 1 << 1
+	blobKeyDo   = 1 << 0
+	blobKeyCD   = 1 << 1
+	blobKeyNoRD = 1 << 2
 )
 
 // newCacheBlob packs an answer's message into a pooled buffer and builds the
@@ -129,6 +130,9 @@ func keyFlags(key lruKey) byte {
 	}
 	if key.CD {
 		flags |= blobKeyCD
+	}
+	if key.NoRD {
+		flags |= blobKeyNoRD
 	}
 	return flags
 }
@@ -204,6 +208,7 @@ func (b cacheBlob) key() lruKey {
 		Do:      b[blobOffKeyFlags]&blobKeyDo != 0,
 		CD:      b[blobOffKeyFlags]&blobKeyCD != 0,
 		ECSMask: b[blobOffECSMask],
+		NoRD:    b[blobOffKeyFlags]&blobKeyNoRD != 0,
 	}
 }
 
