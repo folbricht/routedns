@@ -1,6 +1,8 @@
 package rdns
 
 import (
+	"fmt"
+
 	"github.com/miekg/dns"
 )
 
@@ -35,31 +37,35 @@ type StaticResolverOptions struct {
 func NewStaticResolver(id string, opt StaticResolverOptions) (*StaticResolver, error) {
 	r := &StaticResolver{id: id, opt: opt}
 
-	for _, record := range opt.Answer {
-		rr, err := dns.NewRR(record)
-		if err != nil {
-			return nil, err
-		}
-		r.answer = append(r.answer, rr)
+	var err error
+	if r.answer, err = parseRecords(opt.Answer); err != nil {
+		return nil, err
 	}
-	for _, record := range opt.NS {
-		rr, err := dns.NewRR(record)
-		if err != nil {
-			return nil, err
-		}
-		r.ns = append(r.ns, rr)
+	if r.ns, err = parseRecords(opt.NS); err != nil {
+		return nil, err
 	}
-	for _, record := range opt.Extra {
-		rr, err := dns.NewRR(record)
-		if err != nil {
-			return nil, err
-		}
-		r.extra = append(r.extra, rr)
+	if r.extra, err = parseRecords(opt.Extra); err != nil {
+		return nil, err
 	}
 	r.rcode = opt.RCode
 	r.truncate = opt.Truncate
 
 	return r, nil
+}
+
+func parseRecords(records []string) ([]dns.RR, error) {
+	var rrs []dns.RR
+	for _, record := range records {
+		rr, err := dns.NewRR(record)
+		if err != nil {
+			return nil, err
+		}
+		if rr == nil { // Empty or just a comment
+			return nil, fmt.Errorf("no record in %q", record)
+		}
+		rrs = append(rrs, rr)
+	}
+	return rrs, nil
 }
 
 // Resolve a DNS query by returning a fixed response.

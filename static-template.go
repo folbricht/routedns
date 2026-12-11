@@ -103,6 +103,9 @@ func (r *StaticTemplateResolver) processRRTemplates(q *dns.Msg, ci ClientInfo, t
 			log.Warn("failed to parse template output", "error", err)
 			continue
 		}
+		if rr == nil { // The template has no record for this query
+			continue
+		}
 		// Update the name of every answer record to match that of the query
 		// rr.Header().Name = qName(q)
 		resp = append(resp, rr)
