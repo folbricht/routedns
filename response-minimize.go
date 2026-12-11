@@ -5,7 +5,7 @@ import (
 )
 
 // ResponseMinimize is a resolver that strips Extra and Authority records
-// from responses, leaving just the answer records.
+// from responses, leaving just the answer records and EDNS0.
 type ResponseMinimize struct {
 	id       string
 	resolver Resolver
@@ -26,7 +26,13 @@ func (r *ResponseMinimize) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) 
 		return answer, err
 	}
 	logger(r.id, q, ci).Debug("stripping response")
+	// EDNS0 is part of the Extra records, but a response to a query with EDNS0
+	// has to have it as well (RFC 6891 section 6.1.1).
+	edns0 := answer.IsEdns0()
 	answer.Extra = nil
+	if edns0 != nil {
+		answer.Extra = []dns.RR{edns0}
+	}
 	answer.Ns = nil
 	return answer, nil
 }

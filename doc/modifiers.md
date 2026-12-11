@@ -132,7 +132,7 @@ Example config files: [edns0-modifier.toml](../cmd/routedns/example-config/edns0
 
 `type = "response-minimize"`
 
-This element passes all queries to its upstream resolver and strips all Extra and NS records from the response, making responses smaller.
+This element passes all queries to its upstream resolver and strips all Extra and NS records from the response, making responses smaller. The EDNS0 record is kept, as it holds protocol information such as extended errors.
 
 ### Configuration
 
