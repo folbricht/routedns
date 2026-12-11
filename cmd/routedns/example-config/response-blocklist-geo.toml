@@ -13,7 +13,7 @@ blocklist-format    = "location"
 blocklist           = [
   "6255148", # Europe
   "2017370", # Russia
-  "7839805", # Melbourne
+  "2158177", # Melbourne
 ]
 filter=true
 
