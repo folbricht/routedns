@@ -79,3 +79,38 @@ func TestBlocklistAllowlistFormatDefaultsToBlocklist(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, allow.hits.Load())
 }
+
+// The extended error in the configuration is used by all groups that support it.
+func TestExtendedError(t *testing.T) {
+	resolvers := make(map[string]rdns.Resolver)
+	require.NoError(t, instantiateGroup("upstream", group{
+		Type:   "static-responder",
+		Answer: []string{"example.com. 60 IN CNAME blocked.com.", "blocked.com. 60 IN A 192.0.2.1"},
+	}, resolvers))
+
+	tests := map[string]struct {
+		resolvers, blocklist []string
+		text                 string
+	}{
+		"blocklist-v2":            {[]string{"upstream"}, []string{"example.com"}, "example.com. example.com"},
+		"response-blocklist-ip":   {[]string{"upstream"}, []string{"192.0.2.0/24"}, "example.com. 192.0.2.0/24"},
+		"response-blocklist-name": {[]string{"upstream"}, []string{"blocked.com"}, "example.com. blocked.com"},
+		"static-responder":        {text: "example.com. "},
+		"static-template":         {text: "example.com. "},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			g := group{Type: name, Resolvers: test.resolvers, Blocklist: test.blocklist}
+			g.EDNS0EDE.Code = dns.ExtendedErrorCodeBlocked
+			g.EDNS0EDE.Text = "{{ .Question }} {{ .BlocklistRule }}"
+			require.NoError(t, instantiateGroup(name, g, resolvers))
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := resolvers[name].Resolve(q, rdns.ClientInfo{})
+			require.NoError(t, err)
+			require.NotNil(t, a.IsEdns0())
+			require.Equal(t, []dns.EDNS0{&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeBlocked, ExtraText: test.text}}, a.IsEdns0().Option)
+		})
+	}
+}

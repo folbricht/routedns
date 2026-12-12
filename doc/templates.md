@@ -8,7 +8,7 @@ Templates are supported in the following places:
 
 | Option | Where |
 | --- | --- |
-| `edns0-ede` `text` | [Query Blocklist](blocklists.md#query-blocklist), [Response Blocklist](blocklists.md#response-blocklist) (`response-blocklist-ip` only), [Static Responder](responders.md#static-responder), [Static Template Responder](responders.md#static-template-responder) |
+| `edns0-ede` `text` | [Query Blocklist](blocklists.md#query-blocklist), [Response Blocklist](blocklists.md#response-blocklist), [Static Responder](responders.md#static-responder), [Static Template Responder](responders.md#static-template-responder) |
 | `answer`, `ns`, `extra` | [Static Template Responder](responders.md#static-template-responder) |
 
 An extended error text on a blocklist, for example, would be configured as `"Blocked {{ .Question }} with ID {{ .ID }} because reasons"` and filled in when a query is blocked.
