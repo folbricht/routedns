@@ -285,3 +285,59 @@ func TestPipelineRestoresQueryID(t *testing.T) {
 	}
 	require.LessOrEqual(t, sawShared, 1, "both queries went out under the client's colliding ID")
 }
+
+// Queries that can't be sent fail by themselves, without closing the connection that's also
+// used by other queries.
+func TestPipelineInvalidQuery(t *testing.T) {
+	// All of these can be received from a client
+	invalidRecord := &dns.HTTPS{SVCB: dns.SVCB{
+		Hdr:    dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeHTTPS, Class: dns.ClassINET},
+		Target: ".",
+		Value:  []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: []string{""}}},
+	}}
+	padding := func(size int) dns.RR {
+		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+		opt.Option = []dns.EDNS0{&dns.EDNS0_PADDING{Padding: make([]byte, size)}}
+		return opt
+	}
+	tests := map[string]struct {
+		network string
+		extra   []dns.RR
+	}{
+		"not encodable, udp":   {"udp", []dns.RR{invalidRecord}},
+		"not encodable, tcp":   {"tcp", []dns.RR{invalidRecord}},
+		"larger than datagram": {"udp", []dns.RR{padding(65520 - 40)}},
+		"larger than message":  {"tcp", []dns.RR{padding(40000), padding(40000)}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The upstream holds back the first response
+			received, release := make(chan struct{}), make(chan struct{})
+			addr := startTestListener(t, test.network, ListenOptions{}, false, &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					close(received)
+					<-release
+					return nxdomain(q), nil
+				},
+			})
+			p := NewPipeline("test", addr, GenericDNSClient{Net: test.network}, 5*time.Second, 0)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			result := make(chan error, 1)
+			go func() {
+				_, err := p.Resolve(q.Copy())
+				result <- err
+			}()
+			<-received
+
+			invalid := q.Copy()
+			invalid.Extra = test.extra
+			_, err := p.Resolve(invalid)
+			require.Error(t, err)
+			require.NotErrorAs(t, err, &QueryTimeoutError{})
+
+			close(release)
+			require.NoError(t, <-result)
+		})
+	}
+}

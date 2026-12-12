@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -135,7 +136,7 @@ func (c *Pipeline) start() {
 					}
 					log.Debug("sending query", "qname", qName(query))
 					c.metrics.query.Add(1)
-					if err := conn.WriteMsg(query); err != nil {
+					if usable, err := writeQuery(conn, query); err != nil {
 						// Take the request back out of the in-flight queue before
 						// completing it. The reader matches responses by ID and
 						// completes whatever request it finds there; completing a
@@ -143,6 +144,11 @@ func (c *Pipeline) start() {
 						// done channel. Whoever removes it from the queue owns it.
 						if c.inFlight.get(query) != nil {
 							req.markDone(nil, err) // fail the request
+						}
+						if usable { // Don't fail the other requests as well
+							c.metrics.err.Add("send_query", 1)
+							log.Debug("invalid query", "qname", qName(query), "error", err)
+							continue
 						}
 						conn.Close() // throw away this connection, should wake up the reader as well
 						wg.Done()
@@ -224,6 +230,22 @@ func (c *Pipeline) start() {
 		wg.Wait()
 		c.inFlight.drain(errors.New("upstream connection closed with request in flight"))
 	}
+}
+
+// writeQuery sends a query. If that fails because of the query itself, like one that can't be
+// encoded or is too large, the connection is still usable.
+func writeQuery(conn *dns.Conn, q *dns.Msg) (usable bool, err error) {
+	p, bufPtr, err := packToPool(q)
+	if err != nil {
+		return true, err
+	}
+	if len(p) > dns.MaxMsgSize {
+		putPackBuf(bufPtr)
+		return true, errors.New("query too large")
+	}
+	_, err = conn.Write(p)
+	putPackBufAfterWrite(bufPtr, err)
+	return errors.Is(err, syscall.EMSGSIZE), err // Larger than a datagram can be
 }
 
 // Request received from a client. It also contains the response and a channel that is
