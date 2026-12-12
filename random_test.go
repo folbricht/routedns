@@ -1,7 +1,9 @@
 package rdns
 
 import (
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -51,4 +53,35 @@ func TestRandom(t *testing.T) {
 	r2.SetFail(false)
 	_, err = g.Resolve(q, ci)
 	require.NoError(t, err)
+}
+
+// A query is sent to each resolver once, even if the first ones are active again by the time
+// the others have failed.
+func TestRandomResetAfter(t *testing.T) {
+	for _, resetAfter := range []time.Duration{-time.Second, 0, time.Second, time.Minute} {
+		t.Run(resetAfter.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				timeout := func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					time.Sleep(2 * time.Second)
+					return nil, errors.New("timeout")
+				}
+				var resolvers []Resolver
+				for range 3 {
+					resolvers = append(resolvers, &TestResolver{ResolveFunc: timeout})
+				}
+				g := NewRandom("test-random", RandomOptions{ResetAfter: resetAfter}, resolvers...)
+				q := new(dns.Msg)
+				q.SetQuestion("test.com.", dns.TypeA)
+				_, err := g.Resolve(q, ClientInfo{})
+				require.Error(t, err)
+				for _, r := range resolvers {
+					require.Equal(t, 1, r.(*TestResolver).HitCount())
+				}
+
+				// All of them are active again after the time
+				time.Sleep(resetAfter + time.Second)
+				require.EqualValues(t, 3, g.metrics.available.Value())
+			})
+		})
+	}
 }

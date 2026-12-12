@@ -28,7 +28,7 @@ type FailBack struct {
 // FailBackOptions contain group-specific options.
 type FailBackOptions struct {
 	// Switch back to the first resolver in the group after no further failures
-	// for this amount of time. Default 1 minute.
+	// for this amount of time. With 0 or less, every query starts with the first.
 	ResetAfter time.Duration
 
 	// Determines if a SERVFAIL returned by a resolver should be considered an
@@ -102,9 +102,9 @@ func (r *FailBack) String() string {
 
 // Thread-safe method to return the currently active resolver.
 func (r *FailBack) current(attempt int) (Resolver, int) {
-	// With ResetAfter set to 0, simply iterate through the list of
+	// With ResetAfter set to 0 or less, simply iterate through the list of
 	// resolvers on a per-request basis.
-	if r.opt.ResetAfter == 0 {
+	if r.opt.ResetAfter <= 0 {
 		return r.resolvers[attempt], attempt
 	}
 	r.mu.RLock()
@@ -117,9 +117,9 @@ func (r *FailBack) current(attempt int) (Resolver, int) {
 // requests. Another request could have initiated the failover already. So ignore if i is not
 // (no longer) the active store.
 func (r *FailBack) errorFrom(i int) {
-	// If ResetAfter is set to 0, we fail-over to the next resolver, but
+	// If ResetAfter is set to 0 or less, we fail-over to the next resolver, but
 	// only for this single request. It won't affect any other requests.
-	if r.opt.ResetAfter == 0 {
+	if r.opt.ResetAfter <= 0 {
 		return
 	}
 	r.mu.Lock()
