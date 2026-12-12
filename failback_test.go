@@ -112,3 +112,24 @@ func TestFailBackServfailOKOption(t *testing.T) {
 	require.NotEqual(t, dns.RcodeServerFailure, a.Rcode)
 	require.Equal(t, 1, goodResolver.HitCount())
 }
+
+// Without a time, failures only affect the same query.
+func TestFailBackNoResetAfter(t *testing.T) {
+	for _, resetAfter := range []time.Duration{-time.Second, 0} {
+		t.Run(resetAfter.String(), func(t *testing.T) {
+			r1, r2, r3 := new(TestResolver), new(TestResolver), new(TestResolver)
+			r1.SetFail(true)
+			r2.SetFail(true)
+			g := NewFailBack("test-fb", FailBackOptions{ResetAfter: resetAfter}, r1, r2, r3)
+			q := new(dns.Msg)
+			q.SetQuestion("test.com.", dns.TypeA)
+			for i := 1; i <= 10; i++ {
+				_, err := g.Resolve(q, ClientInfo{})
+				require.NoError(t, err)
+				require.Equal(t, i, r1.HitCount())
+				require.Equal(t, i, r2.HitCount())
+				require.Equal(t, i, r3.HitCount())
+			}
+		})
+	}
+}
