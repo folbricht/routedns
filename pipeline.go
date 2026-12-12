@@ -6,7 +6,6 @@ import (
 	"math"
 	"net"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -243,9 +242,17 @@ func writeQuery(conn *dns.Conn, q *dns.Msg) (usable bool, err error) {
 		putPackBuf(bufPtr)
 		return true, errors.New("query too large")
 	}
+	large := len(p) > dns.DefaultMsgSize
 	_, err = conn.Write(p)
 	putPackBufAfterWrite(bufPtr, err)
-	return errors.Is(err, syscall.EMSGSIZE), err // Larger than a datagram can be
+
+	// How large a datagram can be depends on the system. If that's not why it failed, then
+	// smaller queries will fail as well.
+	switch conn.Conn.(type) {
+	case net.PacketConn, *dtlsConn:
+		return large, err
+	}
+	return false, err
 }
 
 // Request received from a client. It also contains the response and a channel that is
