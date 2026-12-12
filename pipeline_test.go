@@ -3,6 +3,7 @@ package rdns
 import (
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -285,3 +286,96 @@ func TestPipelineRestoresQueryID(t *testing.T) {
 	}
 	require.LessOrEqual(t, sawShared, 1, "both queries went out under the client's colliding ID")
 }
+
+// Queries that can't be sent fail by themselves, without closing the connection that's also
+// used by other queries.
+func TestPipelineInvalidQuery(t *testing.T) {
+	// All of these can be received from a client
+	invalidRecord := &dns.HTTPS{SVCB: dns.SVCB{
+		Hdr:    dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeHTTPS, Class: dns.ClassINET},
+		Target: ".",
+		Value:  []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: []string{""}}},
+	}}
+	large := func(size int) dns.RR {
+		return &dns.NULL{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeNULL, Class: dns.ClassINET}, Data: strings.Repeat("a", size)}
+	}
+	tests := map[string]struct {
+		protocol string
+		extra    []dns.RR
+	}{
+		"not encodable, udp":         {"udp", []dns.RR{invalidRecord}},
+		"not encodable, tcp":         {"tcp", []dns.RR{invalidRecord}},
+		"not encodable, dot":         {"dot", []dns.RR{invalidRecord}},
+		"not encodable, dtls":        {"dtls", []dns.RR{invalidRecord}},
+		"larger than datagram, udp":  {"udp", []dns.RR{large(65480)}},
+		"larger than datagram, dtls": {"dtls", []dns.RR{large(65480)}},
+		"larger than message, udp":   {"udp", []dns.RR{large(40000), large(40000)}},
+		"larger than message, tcp":   {"tcp", []dns.RR{large(40000), large(40000)}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The upstream holds back the first response
+			received, release := make(chan struct{}), make(chan struct{})
+			addr := startTestListener(t, test.protocol, ListenOptions{}, false, &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					close(received)
+					<-release
+					return nxdomain(q), nil
+				},
+			})
+			c := newTestClient(t, test.protocol, addr, "testdata/ca.crt", "", "")
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			result := make(chan error, 1)
+			go func() {
+				_, err := c.Resolve(q, ClientInfo{})
+				result <- err
+			}()
+			<-received
+
+			invalid := q.Copy()
+			invalid.Extra = test.extra
+			_, err := c.Resolve(invalid, ClientInfo{})
+			require.Error(t, err)
+			require.NotErrorAs(t, err, &QueryTimeoutError{})
+
+			close(release)
+			require.NoError(t, <-result)
+		})
+	}
+}
+
+// A new connection is opened if queries can't be sent on the current one.
+func TestPipelineReconnect(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			addr := startTestListener(t, network, ListenOptions{}, false, new(TestResolver))
+			var dials atomic.Int32
+			p := NewPipeline("test", addr, testDialer(func(address string) (*dns.Conn, error) {
+				conn, err := GenericDNSClient{Net: network}.Dial(address)
+				if err == nil && dials.Add(1) == 1 {
+					conn.Conn = failingConn{conn.Conn}
+					if network == "udp" {
+						conn.Conn = packetConnWrapper{conn.Conn}
+					}
+				}
+				return conn, err
+			}), time.Second, 0)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err := p.Resolve(q.Copy())
+			require.ErrorIs(t, err, net.ErrWriteToConnected)
+			_, err = p.Resolve(q.Copy())
+			require.NoError(t, err)
+			require.EqualValues(t, 2, dials.Load())
+		})
+	}
+}
+
+// failingConn can't be written to.
+type failingConn struct {
+	net.Conn
+}
+
+func (c failingConn) Write([]byte) (int, error) { return 0, net.ErrWriteToConnected }
