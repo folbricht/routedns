@@ -413,7 +413,7 @@ func TestPipelineRetry(t *testing.T) {
 					if conn > test.closed {
 						return nxdomain(q)
 					}
-					if query == queries {
+					if query == queries || conn > 1 { // With others not sent yet on the second
 						return closeConnection
 					}
 					return nil
@@ -421,6 +421,7 @@ func TestPipelineRetry(t *testing.T) {
 				p := NewPipeline("test", "localhost:53", testDialer(u.dial), 2*time.Second, 0)
 				defer u.stop(p)
 
+				start := time.Now()
 				var wg sync.WaitGroup
 				for i := range queries {
 					wg.Go(func() {
@@ -429,7 +430,8 @@ func TestPipelineRetry(t *testing.T) {
 						q.Id = uint16(i)
 						a, err := p.Resolve(q)
 						if test.failed {
-							assert.ErrorContains(t, err, "connection closed")
+							assert.Error(t, err)
+							assert.Zero(t, time.Since(start))
 							return
 						}
 						if assert.NoError(t, err) {

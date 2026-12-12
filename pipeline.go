@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -134,51 +135,50 @@ func (c *Pipeline) start() {
 		wg.Add(2)
 		closeErr := errors.New("upstream connection closed with request in flight")
 
-		go func(pending []*request) { // re-queue the requests that triggered the upstream connection
-			for _, req := range pending {
-				c.requests <- req
-			}
-		}(pending)
-
 		go func() { // writer
 			for {
-				select {
-				case req := <-c.requests:
-					query, err := c.inFlight.add(req)
-					if err != nil {
-						req.markDone(nil, err)
-						if err == errInFlightFull {
-							c.metrics.err.Add("inflight_full", 1)
-						}
-						continue
-					}
-					log.Debug("sending query", "qname", qName(query))
-					c.metrics.query.Add(1)
-					if usable, err := writeQuery(conn, query); err != nil {
-						if usable { // Don't fail the other requests as well
-							// Take the request back out of the in-flight queue before
-							// completing it. The reader matches responses by ID and
-							// completes whatever request it finds there; completing a
-							// request twice would panic on the double close of its
-							// done channel. Whoever removes it from the queue owns it.
-							if c.inFlight.get(query) != nil {
-								req.markDone(nil, err) // fail the request
-							}
-							c.metrics.err.Add("send_query", 1)
-							log.Debug("invalid query", "qname", qName(query), "error", err)
-							continue
-						}
-						closeErr = err
-						conn.Close() // throw away this connection, should wake up the reader as well
+				var req *request
+				if len(pending) > 0 { // Start with the requests that triggered the connection
+					req, pending = pending[0], pending[1:]
+				} else {
+					select {
+					case req = <-c.requests:
+					case <-done: // the reader ran into an error and we want to stop using this connection
+						conn.Close()
 						wg.Done()
-						c.metrics.err.Add("send_query", 1)
-						log.Debug("failed sending query",
-							"qname", qName(query), "error", err)
 						return
 					}
-				case <-done: // the reader ran into an error and we want to stop using this connection
-					conn.Close()
+				}
+				query, err := c.inFlight.add(req)
+				if err != nil {
+					req.markDone(nil, err)
+					if err == errInFlightFull {
+						c.metrics.err.Add("inflight_full", 1)
+					}
+					continue
+				}
+				log.Debug("sending query", "qname", qName(query))
+				c.metrics.query.Add(1)
+				if usable, err := writeQuery(conn, query); err != nil {
+					if usable { // Don't fail the other requests as well
+						// Take the request back out of the in-flight queue before
+						// completing it. The reader matches responses by ID and
+						// completes whatever request it finds there; completing a
+						// request twice would panic on the double close of its
+						// done channel. Whoever removes it from the queue owns it.
+						if c.inFlight.get(query) != nil {
+							req.markDone(nil, err) // fail the request
+						}
+						c.metrics.err.Add("send_query", 1)
+						log.Debug("invalid query", "qname", qName(query), "error", err)
+						continue
+					}
+					closeErr = err
+					conn.Close() // throw away this connection, should wake up the reader as well
 					wg.Done()
+					c.metrics.err.Add("send_query", 1)
+					log.Debug("failed sending query",
+						"qname", qName(query), "error", err)
 					return
 				}
 			}
@@ -247,7 +247,7 @@ func (c *Pipeline) start() {
 
 		// wait for both, sender and receiver to terminate before trying to reconnect
 		wg.Wait()
-		pending = c.inFlight.drain(closeErr)
+		pending = c.inFlight.drain(pending, closeErr)
 	}
 }
 
@@ -393,22 +393,28 @@ func (q *inFlightQueue) delete(r *request) {
 	}
 }
 
-// Clears the queue after the connection closed and returns the requests to send again on a
-// new one. Those that were already retried or aren't safe to repeat fail with err.
-func (q *inFlightQueue) drain(err error) []*request {
+// Clears the queue after the connection closed and returns the requests to send on a new one,
+// including those that weren't sent yet. Requests that were already retried or aren't safe to
+// repeat fail with err.
+func (q *inFlightQueue) drain(unsent []*request, err error) []*request {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var retry []*request
+	requests := unsent
 	for id, r := range q.requests {
 		delete(q.requests, id)
+		requests = append(requests, r)
+	}
+	return slices.DeleteFunc(requests, func(r *request) bool {
+		if r.abandoned {
+			return true
+		}
 		if r.retried || !isReplayableOpcode(r.q.Opcode) {
 			r.markDone(nil, err)
-			continue
+			return true
 		}
 		r.retried = true
-		retry = append(retry, r)
-	}
-	return retry
+		return false
+	})
 }
 
 func (q *inFlightQueue) maxQueueLen() int64 {
