@@ -147,7 +147,7 @@ func TestResponseBlocklistIPFilter(t *testing.T) {
 	tests := map[string]struct {
 		inverted bool
 		in, out  testRecords
-		blocked  bool
+		blocked  string // Text of the extended error
 	}{
 		"no match": {
 			in:  testRecords{answer: []string{"CNAME other.", "A 198.51.100.1", "A 198.51.100.2"}},
@@ -171,7 +171,7 @@ func TestResponseBlocklistIPFilter(t *testing.T) {
 		},
 		"everything": {
 			in:      testRecords{answer: []string{"A 192.0.2.1", "A 192.0.2.2"}},
-			blocked: true,
+			blocked: "testlist 192.0.2.0/24",
 		},
 		"other sections": {
 			in:  testRecords{answer: []string{"MX 10 other."}, ns: []string{"A 192.0.2.1", soa}, extra: []string{"A 192.0.2.1", "A 198.51.100.1"}},
@@ -222,22 +222,22 @@ func TestResponseBlocklistIPFilter(t *testing.T) {
 		"inverted, everything": {
 			inverted: true,
 			in:       testRecords{answer: []string{"A 198.51.100.1"}},
-			blocked:  true,
+			blocked:  " ",
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			opt := ResponseBlocklistIPOptions{BlocklistDB: db, Filter: true, Inverted: test.inverted}
+			opt := ResponseBlocklistIPOptions{BlocklistDB: db, Filter: true, Inverted: test.inverted, EDNS0EDETemplate: blockedTemplate(t)}
 			upstream := test.in.resolver(t, dns.RcodeSuccess)
 			r, err := NewResponseBlocklistIP("test-rbi", upstream, opt)
 			require.NoError(t, err)
 			a, err := r.Resolve(testResponseQuery(), ClientInfo{})
 			require.NoError(t, err)
-			test.out.require(t, a)
-			if test.blocked {
-				require.Equal(t, dns.RcodeNameError, a.Rcode)
+			if test.blocked != "" {
+				requireBlocked(t, test.blocked, a)
 			} else {
 				require.Equal(t, dns.RcodeSuccess, a.Rcode)
+				test.out.require(t, a)
 			}
 
 			// With an alternative resolver
@@ -247,7 +247,7 @@ func TestResponseBlocklistIPFilter(t *testing.T) {
 			require.NoError(t, err)
 			a, err = r.Resolve(testResponseQuery(), ClientInfo{})
 			require.NoError(t, err)
-			if test.blocked {
+			if test.blocked != "" {
 				alternative.require(t, a)
 			} else {
 				test.out.require(t, a)

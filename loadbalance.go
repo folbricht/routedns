@@ -102,6 +102,9 @@ func NewLoadBalance(id string, opt LoadBalanceOptions, resolvers ...Resolver) *L
 // penalized and the request is retried with another resolver.
 func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
+	if r.opt.EmptyError {
+		q = withEDNS0(q)
+	}
 	var buf [8]int
 	var remaining []int
 	if len(r.resolvers) <= len(buf) {

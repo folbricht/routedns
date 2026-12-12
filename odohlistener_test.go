@@ -72,7 +72,9 @@ func TestODoHListenerPadding(t *testing.T) {
 // Clients get a response even if the one from the resolver can't be encoded.
 func TestODoHListenerInvalidResponse(t *testing.T) {
 	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-		return responseWithCode(q, dns.RcodeBadCookie), nil // Needs an OPT record
+		a := responseWithCode(q, dns.RcodeBadCookie)
+		a.SetEdns0(4096, false) // Removed since the query doesn't have it, but needed for the code
+		return a, nil
 	}}
 	l, err := NewODoHListener("test-odoh-response", ":8443", ODoHListenerOptions{TLSConfig: new(tls.Config)}, upstream)
 	require.NoError(t, err)
@@ -89,6 +91,7 @@ func TestODoHListenerInvalidResponse(t *testing.T) {
 	a := new(dns.Msg)
 	require.NoError(t, a.Unpack(answer))
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+	require.Nil(t, a.IsEdns0())
 }
 
 // A dropped query (a nil response from the chain) is answered with no message

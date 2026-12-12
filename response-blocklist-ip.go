@@ -139,7 +139,12 @@ func (r *ResponseBlocklistIP) filterMatch(query, answer *dns.Msg, ci ClientInfo)
 			return r.BlocklistResolver.Resolve(query, ci)
 		}
 		log.Debug("no answers after filtering, blocking response")
-		return nxdomain(query), nil
+		_, match, _ := r.blockedAddress(answer.Answer[0])
+		answer = nxdomain(query)
+		if err := r.EDNS0EDETemplate.Apply(answer, EDNS0EDEInput{query, match}); err != nil {
+			log.Warn("failed to apply edns0ede template", "error", err)
+		}
+		return answer, nil
 	}
 	answer.Answer = filtered
 	answer.Ns = r.filterRR(query, ci, answer.Ns)

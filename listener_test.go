@@ -217,6 +217,37 @@ func TestListenerUnknownCA(t *testing.T) {
 	}
 }
 
+// Clients only receive EDNS0 if they use it.
+func TestListenerEDNS0(t *testing.T) {
+	ede := []dns.EDNS0{&dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeBlocked, ExtraText: "blocked"}}
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := nxdomain(q)
+		a.SetEdns0(4096, false)
+		a.IsEdns0().Option = slices.Clone(ede)
+		a.Extra = append(a.Extra, &dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.IP{192, 0, 2, 1}})
+		return a, nil
+	}}
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeNameError, a.Rcode)
+			require.Nil(t, a.IsEdns0())
+			require.Len(t, a.Extra, 1)
+
+			q.SetEdns0(4096, false)
+			a, err = c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Subset(t, a.IsEdns0().Option, ede)
+			require.Len(t, a.Extra, 2)
+		})
+	}
+}
+
 // Encrypted responses are padded if the client supports EDNS0.
 func TestListenerPadding(t *testing.T) {
 	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {

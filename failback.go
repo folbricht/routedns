@@ -75,6 +75,9 @@ func NewFailBack(id string, opt FailBackOptions, resolvers ...Resolver) *FailBac
 // resolver on error.
 func (r *FailBack) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
+	if r.opt.EmptyError {
+		q = withEDNS0(q)
+	}
 	var (
 		err error
 		a   *dns.Msg

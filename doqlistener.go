@@ -281,6 +281,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 
 	// Name servers must compress responses (RFC 1123 6.1.2.4)
 	a.Compress = true
+	stripEDNS0(q, a)
 
 	// Pad the response (RFC 9250 5.4)
 	padAnswer(q, a, dns.MaxMsgSize)

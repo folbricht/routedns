@@ -125,3 +125,35 @@ func TestIsSuccessResponse(t *testing.T) {
 	// The query was dropped
 	require.True(t, isSuccessResponse(nil, true, true))
 }
+
+// A resolver that blocks a query is not skipped, even if the client doesn't use EDNS0 and
+// wouldn't receive the extended error.
+func TestEmptyErrorBlocked(t *testing.T) {
+	var hits atomic.Int32
+	addr := startTestListener(t, "udp", ListenOptions{}, false, &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			hits.Add(1)
+			a := nxdomain(q)
+			return a, blockedTemplate(t).Apply(a, EDNS0EDEInput{q, nil})
+		},
+	})
+	r1 := newTestClient(t, "udp", addr, "", "", "")
+	r2 := newTestClient(t, "udp", addr, "", "", "")
+	groups := map[string]Resolver{
+		"random":       NewRandom("test-random", RandomOptions{EmptyError: true}, r1, r2),
+		"fail-back":    NewFailBack("test-fb", FailBackOptions{EmptyError: true}, r1, r2),
+		"fail-rotate":  NewFailRotate("test-fr", FailRotateOptions{EmptyError: true}, r1, r2),
+		"load-balance": NewLoadBalance("test-lb", LoadBalanceOptions{EmptyError: true}, r1, r2),
+	}
+	for name, g := range groups {
+		t.Run(name, func(t *testing.T) {
+			hits.Store(0)
+			q := testResponseQuery()
+			a, err := g.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			requireBlocked(t, " ", a)
+			require.EqualValues(t, 1, hits.Load())
+			require.Nil(t, q.IsEdns0())
+		})
+	}
+}

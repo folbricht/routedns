@@ -271,6 +271,7 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 
 	// Name servers must compress responses (RFC 1123 6.1.2.4)
 	a.Compress = true
+	stripEDNS0(q, a)
 
 	metrics.response.Add(rCode(a), 1)
 	// The buffer only has to last until the response is encrypted below, which

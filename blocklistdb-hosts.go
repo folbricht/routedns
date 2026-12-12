@@ -106,12 +106,12 @@ func NewHostsDB(name string, loader BlocklistLoader) (*HostsDB, error) {
 			name = hostsName(name)
 			ips := filters[name]
 			if isIP4 {
-				if len(ips.ip4) > maxHostsResponses {
+				if len(ips.ip4) >= maxHostsResponses {
 					continue
 				}
 				ips.ip4 = append(ips.ip4, ip)
 			} else {
-				if len(ips.ip6) > maxHostsResponses {
+				if len(ips.ip6) >= maxHostsResponses {
 					continue
 				}
 				ips.ip6 = append(ips.ip6, ip)
