@@ -154,7 +154,8 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 
 		// If the client asked via DoT and EDNS0 is enabled, the response should be padded for extra security.
 		// See rfc7830 and rfc8467.
-		if protocol == "dot" || protocol == "dtls" {
+		pad := protocol == "dot" || protocol == "dtls"
+		if pad {
 			padAnswer(req, a, maxSize)
 		} else {
 			stripPadding(a)
@@ -169,10 +170,13 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 		}
 
 		metrics.response.Add(rCode(a), 1)
-		p, bufPtr, err := packResponse(req, a)
+		p, bufPtr, err := packToPool(a)
 		if err != nil {
 			metrics.err.Add("pack", 1)
-			return
+			log.Warn("failed to encode response", "error", err)
+			if p, bufPtr, err = packServfail(req, pad); err != nil {
+				return
+			}
 		}
 		_, err = w.Write(p)
 		putPackBufAfterWrite(bufPtr, err)

@@ -69,6 +69,28 @@ func TestODoHListenerPadding(t *testing.T) {
 	require.Equal(t, long.Question, a.Question)
 }
 
+// Clients get a response even if the one from the resolver can't be encoded.
+func TestODoHListenerInvalidResponse(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return responseWithCode(q, dns.RcodeBadCookie), nil // Needs an OPT record
+	}}
+	l, err := NewODoHListener("test-odoh-response", ":8443", ODoHListenerOptions{TLSConfig: new(tls.Config)}, upstream)
+	require.NoError(t, err)
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	r, queryContext := obliviousRequest(t, l, q)
+	w := httptest.NewRecorder()
+	l.ODoHqueryHandler(w, r)
+
+	msg, err := odoh.UnmarshalDNSMessage(w.Body.Bytes())
+	require.NoError(t, err)
+	answer, err := queryContext.OpenAnswer(msg)
+	require.NoError(t, err)
+	a := new(dns.Msg)
+	require.NoError(t, a.Unpack(answer))
+	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+}
+
 // A dropped query (a nil response from the chain) is answered with no message
 // and counted as a drop rather than as a response.
 func TestODoHListenerDrop(t *testing.T) {
