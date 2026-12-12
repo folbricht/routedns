@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -156,48 +157,22 @@ func TestPipelineRejectEmptyQuestion(t *testing.T) {
 // query has to dial again. Without a configurable value this could only be
 // exercised by waiting out the 10s default.
 func TestPipelineIdleTimeout(t *testing.T) {
-	var dials atomic.Int64
-	var mu sync.Mutex
-	var servers []net.Conn
-	t.Cleanup(func() {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, c := range servers {
-			c.Close()
+	synctest.Test(t, func(t *testing.T) {
+		u := &testUpstream{handler: func(conn, query int, q *dns.Msg) *dns.Msg { return nil }}
+		p := NewPipeline("test", "localhost:53", testDialer(u.dial), time.Second, 3*time.Second)
+		defer u.stop(p)
+
+		for range 2 { // Both on the same connection
+			_, err := p.Resolve(testResponseQuery())
+			require.ErrorAs(t, err, &QueryTimeoutError{})
+			require.EqualValues(t, 1, u.dials.Load())
 		}
+
+		time.Sleep(2 * time.Second)
+		_, err := p.Resolve(testResponseQuery())
+		require.ErrorAs(t, err, &QueryTimeoutError{})
+		require.EqualValues(t, 2, u.dials.Load())
 	})
-
-	df := func(address string) (*dns.Conn, error) {
-		dials.Add(1)
-		server, client := net.Pipe()
-		mu.Lock()
-		servers = append(servers, server)
-		mu.Unlock()
-		go func() { // upstream that reads queries but never answers
-			buf := make([]byte, 4096)
-			for {
-				if _, err := server.Read(buf); err != nil {
-					return
-				}
-			}
-		}()
-		return &dns.Conn{Conn: client}, nil
-	}
-	p := NewPipeline("test", "localhost:53", testDialer(df), 20*time.Millisecond, 10*time.Millisecond)
-
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeA)
-
-	_, err := p.Resolve(q)
-	require.Error(t, err, "upstream never answers")
-	require.Equal(t, int64(1), dials.Load())
-
-	// Wait out the idle timeout, which closes the connection. The next query
-	// has to establish a new one.
-	require.Eventually(t, func() bool {
-		_, _ = p.Resolve(q)
-		return dials.Load() > 1
-	}, time.Second, 10*time.Millisecond, "idle connection was not torn down")
 }
 
 // A zero idle timeout keeps the package default rather than expiring
@@ -345,7 +320,7 @@ func TestPipelineInvalidQuery(t *testing.T) {
 	}
 }
 
-// A new connection is opened if queries can't be sent on the current one.
+// Queries that can't be sent on the current connection are sent on a new one.
 func TestPipelineReconnect(t *testing.T) {
 	for _, network := range []string{"udp", "tcp"} {
 		t.Run(network, func(t *testing.T) {
@@ -364,9 +339,7 @@ func TestPipelineReconnect(t *testing.T) {
 
 			q := new(dns.Msg)
 			q.SetQuestion("example.com.", dns.TypeA)
-			_, err := p.Resolve(q.Copy())
-			require.ErrorIs(t, err, net.ErrWriteToConnected)
-			_, err = p.Resolve(q.Copy())
+			_, err := p.Resolve(q)
 			require.NoError(t, err)
 			require.EqualValues(t, 2, dials.Load())
 		})
@@ -379,3 +352,159 @@ type failingConn struct {
 }
 
 func (c failingConn) Write([]byte) (int, error) { return 0, net.ErrWriteToConnected }
+
+// testUpstream is an upstream for a pipeline. The handler gets the number of the connection and
+// of the query on it, both starting with 1. There's no response if it returns nil.
+type testUpstream struct {
+	dials   atomic.Int32
+	handler func(conn, query int, q *dns.Msg) *dns.Msg
+}
+
+// closeConnection can be returned by the handler of a testUpstream.
+var closeConnection = new(dns.Msg)
+
+func (u *testUpstream) dial(string) (*dns.Conn, error) {
+	server, client := net.Pipe()
+	i := int(u.dials.Add(1))
+	go func() {
+		defer server.Close()
+		conn := &dns.Conn{Conn: server}
+		for n := 1; ; n++ {
+			q, err := conn.ReadMsg()
+			if err != nil {
+				return
+			}
+			a := u.handler(i, n, q)
+			if a == closeConnection {
+				return
+			}
+			if a != nil {
+				_ = conn.WriteMsg(a)
+			}
+		}
+	}()
+	return &dns.Conn{Conn: client}, nil
+}
+
+// stop ends a pipeline once its connection was closed by the idle timeout.
+func (u *testUpstream) stop(p *Pipeline) {
+	time.Sleep(time.Minute)
+	close(p.requests)
+}
+
+// Queries without a response when the connection closes are sent again, but only once.
+func TestPipelineRetry(t *testing.T) {
+	const queries = 5
+	tests := map[string]struct {
+		opcode int
+		closed int // Number of connections that are closed
+		dials  int
+		failed bool
+	}{
+		"closed once":    {closed: 1, dials: 2},
+		"closed twice":   {closed: 2, dials: 2, failed: true},
+		"notify":         {opcode: dns.OpcodeNotify, closed: 1, dials: 2},
+		"dynamic update": {opcode: dns.OpcodeUpdate, closed: 1, dials: 1, failed: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := &testUpstream{handler: func(conn, query int, q *dns.Msg) *dns.Msg {
+					if conn > test.closed {
+						return nxdomain(q)
+					}
+					if query == queries {
+						return closeConnection
+					}
+					return nil
+				}}
+				p := NewPipeline("test", "localhost:53", testDialer(u.dial), 2*time.Second, 0)
+				defer u.stop(p)
+
+				var wg sync.WaitGroup
+				for i := range queries {
+					wg.Go(func() {
+						q := testResponseQuery()
+						q.Opcode = test.opcode
+						q.Id = uint16(i)
+						a, err := p.Resolve(q)
+						if test.failed {
+							assert.ErrorContains(t, err, "connection closed")
+							return
+						}
+						if assert.NoError(t, err) {
+							assert.EqualValues(t, i, a.Id)
+						}
+					})
+				}
+				wg.Wait()
+				require.EqualValues(t, test.dials, u.dials.Load())
+			})
+		})
+	}
+}
+
+// If there can't be a new connection, all queries fail after the first attempt to open one.
+func TestPipelineRetryConnectFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const queries = 5
+		u := &testUpstream{handler: func(conn, query int, q *dns.Msg) *dns.Msg {
+			if query == queries {
+				return closeConnection
+			}
+			return nil
+		}}
+		refused := errors.New("refused")
+		p := NewPipeline("test", "localhost:53", testDialer(func(address string) (*dns.Conn, error) {
+			if u.dials.Load() > 0 {
+				u.dials.Add(1)
+				return nil, refused
+			}
+			return u.dial(address)
+		}), 2*time.Second, 0)
+		defer u.stop(p)
+
+		var wg sync.WaitGroup
+		for range queries {
+			wg.Go(func() {
+				_, err := p.Resolve(testResponseQuery())
+				assert.ErrorIs(t, err, refused)
+			})
+		}
+		wg.Wait()
+		require.EqualValues(t, 2, u.dials.Load())
+	})
+}
+
+// Queries that time out before there's a new connection aren't sent on it.
+func TestPipelineRetryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var received atomic.Int32
+		u := &testUpstream{handler: func(conn, query int, q *dns.Msg) *dns.Msg {
+			if conn == 1 {
+				return closeConnection
+			}
+			received.Add(1)
+			return nxdomain(q)
+		}}
+		p := NewPipeline("test", "localhost:53", testDialer(func(address string) (*dns.Conn, error) {
+			if u.dials.Load() > 0 {
+				time.Sleep(3 * time.Second)
+			}
+			return u.dial(address)
+		}), 2*time.Second, 0)
+		defer u.stop(p)
+
+		start := time.Now()
+		_, err := p.Resolve(testResponseQuery())
+		require.ErrorAs(t, err, &QueryTimeoutError{})
+		require.Equal(t, 2*time.Second, time.Since(start))
+
+		time.Sleep(2 * time.Second)
+		require.EqualValues(t, 2, u.dials.Load())
+		require.Zero(t, received.Load())
+		_, err = p.Resolve(testResponseQuery())
+		require.NoError(t, err)
+		require.EqualValues(t, 2, u.dials.Load())
+	})
+}

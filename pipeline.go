@@ -105,50 +105,70 @@ func (c *Pipeline) Resolve(q *dns.Msg) (*dns.Msg, error) {
 
 // Starts a loop that will wait for queries and open an upstream connection on-demand, writing queries
 // and reading answers concurrently using the same connection. It also handles errors like idle
-// close from upstream.
+// close from upstream. Requests without a response when a connection closes are sent again on
+// a new one, since that usually doesn't mean there's a problem with the upstream.
 func (c *Pipeline) start() {
 	var wg sync.WaitGroup
 	log := Log.With("addr", c.addr)
-	for req := range c.requests { // Lazy connection. Only open a real connection if there's a request
+	var pending []*request // to be sent once there's a connection
+	for {
+		if len(pending) == 0 { // Lazy connection. Only open a real connection if there's a request
+			req, ok := <-c.requests
+			if !ok {
+				return
+			}
+			pending = append(pending, req)
+		}
 		done := make(chan struct{})
 		log.Debug("opening connection")
 		conn, err := c.client.Dial(c.addr)
 		if err != nil {
 			c.metrics.err.Add("open", 1)
 			log.Warn("failed to open connection", "error", err)
-			req.markDone(nil, err)
+			for _, req := range pending {
+				req.markDone(nil, err)
+			}
+			pending = nil
 			continue
 		}
 		wg.Add(2)
+		closeErr := errors.New("upstream connection closed with request in flight")
 
-		go func(r *request) { c.requests <- r }(req) // re-queue the request that triggered the upstream connection
+		go func(pending []*request) { // re-queue the requests that triggered the upstream connection
+			for _, req := range pending {
+				c.requests <- req
+			}
+		}(pending)
 
 		go func() { // writer
 			for {
 				select {
 				case req := <-c.requests:
-					query := c.inFlight.add(req)
-					if query == nil {
-						req.markDone(nil, errors.New("too many queries in flight"))
-						c.metrics.err.Add("inflight_full", 1)
+					query, err := c.inFlight.add(req)
+					if err != nil {
+						req.markDone(nil, err)
+						if err == errInFlightFull {
+							c.metrics.err.Add("inflight_full", 1)
+						}
 						continue
 					}
 					log.Debug("sending query", "qname", qName(query))
 					c.metrics.query.Add(1)
 					if usable, err := writeQuery(conn, query); err != nil {
-						// Take the request back out of the in-flight queue before
-						// completing it. The reader matches responses by ID and
-						// completes whatever request it finds there; completing a
-						// request twice would panic on the double close of its
-						// done channel. Whoever removes it from the queue owns it.
-						if c.inFlight.get(query) != nil {
-							req.markDone(nil, err) // fail the request
-						}
 						if usable { // Don't fail the other requests as well
+							// Take the request back out of the in-flight queue before
+							// completing it. The reader matches responses by ID and
+							// completes whatever request it finds there; completing a
+							// request twice would panic on the double close of its
+							// done channel. Whoever removes it from the queue owns it.
+							if c.inFlight.get(query) != nil {
+								req.markDone(nil, err) // fail the request
+							}
 							c.metrics.err.Add("send_query", 1)
 							log.Debug("invalid query", "qname", qName(query), "error", err)
 							continue
 						}
+						closeErr = err
 						conn.Close() // throw away this connection, should wake up the reader as well
 						wg.Done()
 						c.metrics.err.Add("send_query", 1)
@@ -227,7 +247,7 @@ func (c *Pipeline) start() {
 
 		// wait for both, sender and receiver to terminate before trying to reconnect
 		wg.Wait()
-		c.inFlight.drain(errors.New("upstream connection closed with request in flight"))
+		pending = c.inFlight.drain(closeErr)
 	}
 }
 
@@ -266,6 +286,10 @@ type request struct {
 	id     uint16
 	err    error
 	done   chan struct{}
+	// The request was sent again after its connection closed, that's only done once.
+	retried bool
+	// Nobody is waiting for the response anymore.
+	abandoned bool
 }
 
 func newRequest(q *dns.Msg) *request {
@@ -299,6 +323,11 @@ func (r *request) markDone(a *dns.Msg, err error) {
 	close(r.done)
 }
 
+var (
+	errInFlightFull = errors.New("too many queries in flight")
+	errAbandoned    = errors.New("query timed out before it was sent")
+)
+
 // Queue to manage requests that are in flight. Used to asynchronously match received
 // responses with their requests.
 type inFlightQueue struct {
@@ -311,14 +340,17 @@ type inFlightQueue struct {
 // to be unique per connection, and we could be receiving multiple queries with the same
 // ID. So pick a random ID that isn't currently in flight, use that in the query upstream,
 // then map it back to the request and replace the ID with the original one.
-func (q *inFlightQueue) add(r *request) *dns.Msg {
+func (q *inFlightQueue) add(r *request) (*dns.Msg, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if r.abandoned {
+		return nil, errAbandoned
+	}
 	if q.requests == nil {
 		q.requests = make(map[uint16]*request)
 	}
 	if len(q.requests) >= math.MaxUint16 {
-		return nil
+		return nil, errInFlightFull
 	}
 	var id uint16
 	for {
@@ -333,7 +365,7 @@ func (q *inFlightQueue) add(r *request) *dns.Msg {
 	if len(q.requests) > q.maxLen {
 		q.maxLen = len(q.requests)
 	}
-	return r.q
+	return r.q, nil
 }
 
 // Returns the request for a given query ID, or nil if the request isn't in the queue. The
@@ -350,24 +382,33 @@ func (q *inFlightQueue) get(a *dns.Msg) *request {
 	return r
 }
 
-// Removes a request from the queue if it is still present. Safe to call when the
-// request was never added or was already removed.
+// Removes a request from the queue if it is still present, and keeps it from being added
+// again. Safe to call when the request was never added or was already removed.
 func (q *inFlightQueue) delete(r *request) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	r.abandoned = true
 	if q.requests[r.id] == r {
 		delete(q.requests, r.id)
 	}
 }
 
-// Fails all queued requests with err and clears the queue.
-func (q *inFlightQueue) drain(err error) {
+// Clears the queue after the connection closed and returns the requests to send again on a
+// new one. Those that were already retried or aren't safe to repeat fail with err.
+func (q *inFlightQueue) drain(err error) []*request {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	var retry []*request
 	for id, r := range q.requests {
-		r.markDone(nil, err)
 		delete(q.requests, id)
+		if r.retried || !isReplayableOpcode(r.q.Opcode) {
+			r.markDone(nil, err)
+			continue
+		}
+		r.retried = true
+		retry = append(retry, r)
 	}
+	return retry
 }
 
 func (q *inFlightQueue) maxQueueLen() int64 {

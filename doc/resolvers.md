@@ -387,6 +387,8 @@ Example config files: [doq-client.toml](../cmd/routedns/example-config/doq-clien
 
 RouteDNS keeps upstream connections open between queries rather than reconnecting each time. The `idle-timeout` option controls how long a connection with no traffic on it is kept before being torn down, in seconds. It is available on every resolver protocol. Lowering it releases connections sooner, which can matter on devices with few resources or behind stateful firewalls that track idle flows. Raising it keeps connections warm for longer, avoiding repeated handshakes on a busy resolver.
 
+If a `udp`, `tcp`, `dot` or `dtls` connection closes while queries are waiting for a response, they are sent again on a new connection. That's done once for a query, and within its `query-timeout`.
+
 If the option is not set, each protocol applies its own default:
 
 | Protocol | Default idle timeout |
