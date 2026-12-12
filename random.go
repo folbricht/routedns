@@ -51,6 +51,9 @@ func NewRandom(id string, opt RandomOptions, resolvers ...Resolver) *Random {
 // Resolve a DNS query using a random resolver.
 func (r *Random) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
+	if r.opt.EmptyError {
+		q = withEDNS0(q)
+	}
 	var tried []Resolver
 	for {
 		resolver := r.pick(tried)

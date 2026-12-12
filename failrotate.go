@@ -47,6 +47,9 @@ func NewFailRotate(id string, opt FailRotateOptions, resolvers ...Resolver) *Fai
 // resolver on error.
 func (r *FailRotate) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
+	if r.opt.EmptyError {
+		q = withEDNS0(q)
+	}
 	var (
 		err error
 		a   *dns.Msg

@@ -20,6 +20,18 @@ type Resolver interface {
 	fmt.Stringer
 }
 
+// withEDNS0 returns a query that has EDNS0, which is a copy if it has to be added. Without it,
+// resolvers can't respond with the extended errors isSuccessResponse needs to tell if an empty
+// response is deliberate.
+func withEDNS0(q *dns.Msg) *dns.Msg {
+	if q.IsEdns0() != nil {
+		return q
+	}
+	q = q.Copy()
+	q.SetEdns0(1232, false) // Small enough to not be fragmented
+	return q
+}
+
 // isSuccessResponse returns true if the response should be considered a
 // successful result given the provided options. A nil response is always
 // treated as success — it is a deliberate signal (e.g. from DropResolver)
