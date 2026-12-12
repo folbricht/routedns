@@ -383,6 +383,7 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 
 	// Name servers must compress responses (RFC 1123 6.1.2.4)
 	a.Compress = true
+	stripEDNS0(q, a)
 
 	// Pad the packet according to rfc8467 and rfc7830
 	padAnswer(q, a, dns.MaxMsgSize)

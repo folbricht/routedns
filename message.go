@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -142,4 +143,15 @@ func setUDPSize(q *dns.Msg, size uint16) {
 	} else {
 		q.SetEdns0(size, false)
 	}
+}
+
+// Removes EDNS0 from a response if the query doesn't have it. Clients must not receive it in
+// that case (RFC 6891 6.1.1), but a resolver or a cached response can have added it.
+func stripEDNS0(q, a *dns.Msg) {
+	if q.IsEdns0() != nil || a.IsEdns0() == nil {
+		return
+	}
+	a.Extra = slices.DeleteFunc(a.Extra, func(rr dns.RR) bool {
+		return rr.Header().Rrtype == dns.TypeOPT
+	})
 }

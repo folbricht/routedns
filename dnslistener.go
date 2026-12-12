@@ -141,6 +141,7 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 
 		// Name servers must compress responses (RFC 1123 6.1.2.4)
 		a.Compress = true
+		stripEDNS0(req, a)
 
 		// The size the client allows only applies to datagrams
 		datagram := protocol == "udp" || protocol == "dtls"

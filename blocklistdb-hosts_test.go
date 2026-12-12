@@ -177,6 +177,23 @@ func TestHostsDBPTRBounded(t *testing.T) {
 	require.Equal(t, "blocked0.example.com", names[0])
 }
 
+// The number of addresses for a name is limited.
+func TestHostsDBMaxAddresses(t *testing.T) {
+	var rules []string
+	for i := range 2 * maxHostsResponses {
+		rules = append(rules, fmt.Sprintf("192.0.2.%d example.com", i), fmt.Sprintf("2001:db8::%d example.com", i))
+	}
+	m, err := NewHostsDB("testlist", NewStaticLoader(rules))
+	require.NoError(t, err)
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		msg := new(dns.Msg)
+		msg.SetQuestion("example.com.", qtype)
+		ips, _, _, ok := m.Match(msg)
+		require.True(t, ok)
+		require.Len(t, ips, maxHostsResponses)
+	}
+}
+
 // A line is an address followed by names, and a comment can begin anywhere on
 // it. Words on a line that carries neither are not names.
 func TestHostsDBLineShape(t *testing.T) {

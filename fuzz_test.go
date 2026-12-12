@@ -133,6 +133,9 @@ func FuzzResolvers(f *testing.F) {
 				require.NoError(t, a.Unpack(w.packed), name)
 				require.Equal(t, q.Id, a.Id, name)
 				require.Equal(t, q.Question[0], a.Question[0], name)
+				if q.IsEdns0() == nil {
+					require.Nil(t, a.IsEdns0(), name)
+				}
 				if edns0 := q.IsEdns0(); protocol == "udp" && len(w.packed) > 512 {
 					require.NotNil(t, edns0, name)
 					require.LessOrEqual(t, len(w.packed), int(edns0.UDPSize()), name)
