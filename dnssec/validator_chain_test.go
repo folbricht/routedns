@@ -634,7 +634,7 @@ func TestValidateRejectsExpiredRRSIG(t *testing.T) {
 
 // genKey creates an ECDSAP256SHA256 DNSKEY for the given owner and flags
 // (256 = ZSK, 257 = KSK) and returns the public DNSKEY plus its private signer.
-func genKey(t *testing.T, owner string, flags uint16) (*dns.DNSKEY, crypto.Signer) {
+func genKey(t testing.TB, owner string, flags uint16) (*dns.DNSKEY, crypto.Signer) {
 	t.Helper()
 	k := &dns.DNSKEY{
 		Hdr: dns.RR_Header{
@@ -655,7 +655,7 @@ func genKey(t *testing.T, owner string, flags uint16) (*dns.DNSKEY, crypto.Signe
 }
 
 // signRRset produces an RRSIG over rrset using the given DNSKEY/private pair.
-func signRRset(t *testing.T, key *dns.DNSKEY, priv crypto.Signer, now time.Time, rrset []dns.RR) *dns.RRSIG {
+func signRRset(t testing.TB, key *dns.DNSKEY, priv crypto.Signer, now time.Time, rrset []dns.RR) *dns.RRSIG {
 	t.Helper()
 	sig := &dns.RRSIG{
 		Hdr: dns.RR_Header{

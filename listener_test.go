@@ -164,6 +164,19 @@ func TestListener(t *testing.T) {
 	}
 }
 
+// Clients get a response even if the one from the resolver can't be encoded.
+func TestListenerInvalidResponse(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		return responseWithCode(q, dns.RcodeBadCookie), nil // Needs an OPT record
+	}}
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			requireRcode(t, dns.RcodeServerFailure, newTestClient(t, protocol, addr, "testdata/ca.crt", "", ""))
+		})
+	}
+}
+
 // Clients don't send queries to a listener with a certificate that isn't issued by their CA.
 func TestListenerUnknownCA(t *testing.T) {
 	for _, protocol := range tlsProtocols {

@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"strings"
@@ -102,20 +103,22 @@ func TestDNSListenerPaddingSize(t *testing.T) {
 		q.SetEdns0(udpSize, false)
 		w := new(testResponseWriter)
 		listenHandler("test-ln", protocol, "", upstream, nil)(w, q)
-		require.Len(t, w.msg.Answer, 4)
-		require.Equal(t, size, w.msg.Len(), protocol)
+		a := new(dns.Msg)
+		require.NoError(t, a.Unpack(w.packed))
+		require.Len(t, a.Answer, 4)
+		require.Len(t, w.packed, size, protocol)
 	}
 }
 
 // testResponseWriter keeps the response a handler writes.
 type testResponseWriter struct {
 	dns.ResponseWriter
-	msg *dns.Msg
+	packed []byte
 }
 
 func (w *testResponseWriter) RemoteAddr() net.Addr { return new(net.UDPAddr) }
 
-func (w *testResponseWriter) WriteMsg(m *dns.Msg) error {
-	w.msg = m
-	return nil
+func (w *testResponseWriter) Write(b []byte) (int, error) {
+	w.packed = bytes.Clone(b)
+	return len(b), nil
 }

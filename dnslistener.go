@@ -169,7 +169,13 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 		}
 
 		metrics.response.Add(rCode(a), 1)
-		_ = w.WriteMsg(a)
+		p, bufPtr, err := packResponse(req, a)
+		if err != nil {
+			metrics.err.Add("pack", 1)
+			return
+		}
+		_, err = w.Write(p)
+		putPackBufAfterWrite(bufPtr, err)
 	}
 }
 

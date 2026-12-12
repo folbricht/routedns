@@ -55,3 +55,14 @@ func putPackBufAfterWrite(bufPtr *[]byte, err error) {
 		putPackBuf(bufPtr)
 	}
 }
+
+// packResponse packs the response to a query like packToPool. Not every message that was
+// received can be encoded again, the response is SERVFAIL in that case.
+func packResponse(q, a *dns.Msg) (wire []byte, bufPtr *[]byte, err error) {
+	wire, bufPtr, err = packToPool(a)
+	if err != nil {
+		Log.Warn("failed to encode response", "qname", qName(q), "error", err)
+		return packToPool(servfail(q))
+	}
+	return wire, bufPtr, nil
+}

@@ -31,7 +31,7 @@ type denialEnv struct {
 // "child." and "sub.child." properly delegated and signed (DS + DNSKEY), as well
 // as "unsigned." provably not, served by a mock resolver. The ZSKs are returned
 // so callers can sign records and NSEC/NSEC3 proofs.
-func newSignedChildEnv(t *testing.T) denialEnv {
+func newSignedChildEnv(t testing.TB) denialEnv {
 	t.Helper()
 	now := time.Now()
 
@@ -89,7 +89,7 @@ func newSignedChildEnv(t *testing.T) denialEnv {
 }
 
 // signed parses a record and returns it with an RRSIG from the child. zone.
-func (env denialEnv) signed(t *testing.T, record string) []dns.RR {
+func (env denialEnv) signed(t testing.TB, record string) []dns.RR {
 	t.Helper()
 	rr, err := dns.NewRR(record)
 	require.NoError(t, err)
@@ -97,7 +97,7 @@ func (env denialEnv) signed(t *testing.T, record string) []dns.RR {
 }
 
 // nsec returns an NSEC and its RRSIG from the child. zone.
-func (env denialEnv) nsec(t *testing.T, owner, next string, types ...uint16) []dns.RR {
+func (env denialEnv) nsec(t testing.TB, owner, next string, types ...uint16) []dns.RR {
 	t.Helper()
 	nsec, sig := signNSEC(t, env.childZSK, env.childZSKpriv, env.now, owner, next, types)
 	return []dns.RR{nsec, sig}
@@ -112,7 +112,7 @@ func rename(rrs []dns.RR, owner string) []dns.RR {
 	return rrs
 }
 
-func unsignedRR(t *testing.T, record string) dns.RR {
+func unsignedRR(t testing.TB, record string) dns.RR {
 	t.Helper()
 	rr, err := dns.NewRR(record)
 	require.NoError(t, err)
@@ -318,7 +318,7 @@ func TestValidateRejectsUnsignedNODATA(t *testing.T) {
 
 // signNSEC builds and signs an NSEC record at owner with the given next-domain
 // name and type bitmap, signed by the supplied key.
-func signNSEC(t *testing.T, key *dns.DNSKEY, priv crypto.Signer, now time.Time, owner, next string, types []uint16) (*dns.NSEC, *dns.RRSIG) {
+func signNSEC(t testing.TB, key *dns.DNSKEY, priv crypto.Signer, now time.Time, owner, next string, types []uint16) (*dns.NSEC, *dns.RRSIG) {
 	t.Helper()
 	nsec := &dns.NSEC{
 		Hdr:        dns.RR_Header{Name: dns.CanonicalName(owner), Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 300},
@@ -335,7 +335,7 @@ func signNSEC(t *testing.T, key *dns.DNSKEY, priv crypto.Signer, now time.Time, 
 // end, so every non-existent name in the zone is covered. bitmaps supplies the
 // type bitmap for each existing name. It returns the NSEC3 records interleaved
 // with their RRSIGs, ready to place in the authority section.
-func signNSEC3Chain(t *testing.T, key *dns.DNSKEY, priv crypto.Signer, now time.Time, zone string, existing []string, bitmaps map[string][]uint16) []dns.RR {
+func signNSEC3Chain(t testing.TB, key *dns.DNSKEY, priv crypto.Signer, now time.Time, zone string, existing []string, bitmaps map[string][]uint16) []dns.RR {
 	t.Helper()
 	zone = dns.CanonicalName(zone)
 

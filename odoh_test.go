@@ -64,3 +64,35 @@ func TestParseODoHConfigs(t *testing.T) {
 		})
 	}
 }
+
+// Nothing in a message or config from another system causes a panic or takes forever.
+func FuzzODoH(f *testing.F) {
+	kp, err := odoh.CreateKeyPairFromSeed(kemID, kdfID, aeadID, make([]byte, defaultSeedLength))
+	require.NoError(f, err)
+	query, queryContext, err := kp.Config.Contents.EncryptQuery(odoh.CreateObliviousDNSQuery([]byte("query"), 3))
+	require.NoError(f, err)
+	_, responseContext, err := kp.DecryptQuery(query)
+	require.NoError(f, err)
+	response, err := responseContext.EncryptResponse(odoh.CreateObliviousDNSResponse([]byte("response"), 3))
+	require.NoError(f, err)
+
+	config := kp.Config.Marshal()
+	f.Add(append([]byte{0, byte(len(config))}, config...))
+	f.Add(query.Marshal())
+	f.Add(response.Marshal())
+	for _, b := range invalidODoHMessages {
+		f.Add(b)
+	}
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if config, err := parseODoHConfigs(b); err == nil {
+			_, _, _ = config.Contents.EncryptQuery(odoh.CreateObliviousDNSQuery([]byte("query"), 3))
+		}
+		msg, err := unmarshalODoHMessage(b)
+		if err != nil {
+			return
+		}
+		_, _, _ = decryptODoHQuery(kp, msg)
+		_, _ = decryptODoHResponse(queryContext, msg)
+	})
+}

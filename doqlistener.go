@@ -285,7 +285,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	// Pad the response (RFC 9250 5.4)
 	padAnswer(q, a, dns.MaxMsgSize)
 
-	p, bufPtr, err := packToPool(a)
+	p, bufPtr, err := packResponse(q, a)
 	if err != nil {
 		log.Warn("failed to encode response", "error", err)
 		s.metrics.err.Add("encode", 1)

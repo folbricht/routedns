@@ -388,7 +388,7 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 	padAnswer(q, a, dns.MaxMsgSize)
 
 	s.metrics.response.Add(rCode(a), 1)
-	out, bufPtr, err := packToPool(a)
+	out, bufPtr, err := packResponse(q, a)
 	if err != nil {
 		s.metrics.err.Add("pack", 1)
 		http.Error(w, err.Error(), http.StatusInternalServerError)

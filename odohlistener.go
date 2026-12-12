@@ -275,7 +275,7 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	metrics.response.Add(rCode(a), 1)
 	// The buffer only has to last until the response is encrypted below, which
 	// copies what it is given.
-	p, bufPtr, err := packToPool(a)
+	p, bufPtr, err := packResponse(q, a)
 	if err != nil {
 		metrics.err.Add("pack", 1)
 		log.Error("failed to encode response", "error", err)
