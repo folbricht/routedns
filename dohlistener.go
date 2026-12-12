@@ -391,8 +391,11 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 	out, bufPtr, err := packToPool(a)
 	if err != nil {
 		s.metrics.err.Add("pack", 1)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		log.Warn("failed to encode response", "error", err)
+		if out, bufPtr, err = packServfail(q, true); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	w.Header().Set("content-type", "application/dns-message")
 	_, err = w.Write(out)

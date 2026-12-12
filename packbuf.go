@@ -55,3 +55,13 @@ func putPackBufAfterWrite(bufPtr *[]byte, err error) {
 		putPackBuf(bufPtr)
 	}
 }
+
+// packServfail packs a SERVFAIL response like packToPool, optionally with padding. Used when
+// the actual response can't be packed, which is possible even if it was received like that.
+func packServfail(q *dns.Msg, pad bool) (wire []byte, bufPtr *[]byte, err error) {
+	a := servfail(q)
+	if pad {
+		padAnswer(q, a, dns.MinMsgSize)
+	}
+	return packToPool(a)
+}

@@ -164,6 +164,43 @@ func TestListener(t *testing.T) {
 	}
 }
 
+// Clients get a response even if the one from the resolver can't be encoded.
+func TestListenerInvalidResponse(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		a.Answer = []dns.RR{&dns.HTTPS{SVCB: dns.SVCB{
+			Hdr:    dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: 60},
+			Target: ".",
+			Value:  []dns.SVCBKeyValue{&dns.SVCBAlpn{Alpn: []string{""}}},
+		}}}
+		return a, nil
+	}}
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			errorCount := newListenerMetrics("listener", "test-listener-"+protocol).err
+			key := "pack"
+			if protocol == "doq" {
+				key = "encode"
+			}
+			before := metricValue(errorCount, key)
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeHTTPS)
+			q.SetEdns0(4096, false)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+			require.Equal(t, before+1, metricValue(errorCount, key))
+			if slices.Contains(tlsProtocols, protocol) {
+				require.Equal(t, ResponsePaddingBlockSize, a.Len())
+			}
+		})
+	}
+}
+
 // Clients don't send queries to a listener with a certificate that isn't issued by their CA.
 func TestListenerUnknownCA(t *testing.T) {
 	for _, protocol := range tlsProtocols {

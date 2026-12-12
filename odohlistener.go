@@ -279,7 +279,9 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		metrics.err.Add("pack", 1)
 		log.Error("failed to encode response", "error", err)
-		return
+		if p, bufPtr, err = packServfail(q, false); err != nil {
+			return
+		}
 	}
 	defer putPackBuf(bufPtr)
 

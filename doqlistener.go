@@ -289,7 +289,9 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	if err != nil {
 		log.Warn("failed to encode response", "error", err)
 		s.metrics.err.Add("encode", 1)
-		return
+		if p, bufPtr, err = packServfail(q, true); err != nil {
+			return
+		}
 	}
 	defer putPackBuf(bufPtr)
 

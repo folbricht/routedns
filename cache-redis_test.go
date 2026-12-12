@@ -99,7 +99,7 @@ func (f *fakeRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
-func redisTestItem(t *testing.T, name string) (*dns.Msg, *cacheAnswer) {
+func redisTestItem(t testing.TB, name string) (*dns.Msg, *cacheAnswer) {
 	t.Helper()
 	q := new(dns.Msg)
 	q.SetQuestion(name, dns.TypeA)
@@ -316,7 +316,7 @@ func TestRedisReadsVersion1Records(t *testing.T) {
 // encodeVersion1 writes the format this backend used before it shared a layout
 // with the memory backend. The production encoder is gone, so the compatibility
 // path needs a fixture of its own; this goes when reading version 1 does.
-func encodeVersion1(t *testing.T, item *cacheAnswer) []byte {
+func encodeVersion1(t testing.TB, item *cacheAnswer) []byte {
 	t.Helper()
 	wire, err := item.Msg.Pack()
 	require.NoError(t, err)
@@ -378,4 +378,21 @@ func TestBackendsAgeIdentically(t *testing.T) {
 	for i, rr := range fromMemory.Answer {
 		require.Equal(t, rr.Header().Ttl, fromRedis.Answer[i].Header().Ttl)
 	}
+}
+
+// Records in a shared database could be written by something else.
+func FuzzDecodeRecord(f *testing.F) {
+	q, item := redisTestItem(f, "example.com.")
+	b, err := newCacheBlob(lruKeyFromQuery(q), item)
+	require.NoError(f, err)
+	f.Add([]byte(b))
+	f.Add(encodeVersion1(f, item))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		a, err := decodeRecord(b)
+		if err != nil {
+			return
+		}
+		ageCachedAnswer(a.Msg, q, 10)
+	})
 }
