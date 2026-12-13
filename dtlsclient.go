@@ -71,13 +71,12 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 		return nil, err
 	}
 	// Any name is accepted in the server certificate if there's no server name. Set it
-	// last, an empty one in the options would turn off the check.
-	serverName := opt.ServerName
+	// last, an empty one in the options would turn off the check. The name in the
+	// handshake can't have a trailing dot (RFC 6066 3).
+	serverName := strings.TrimSuffix(opt.ServerName, ".")
 	if serverName == "" {
-		serverName = host
+		serverName = strings.TrimSuffix(host, ".")
 	}
-	// The name in the handshake can't have a trailing dot (RFC 6066 3)
-	serverName = strings.TrimSuffix(serverName, ".")
 	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 
 	// If a bootstrap address was provided, use the IP for the connection.
