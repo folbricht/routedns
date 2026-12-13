@@ -2,9 +2,8 @@ package rdns
 
 import (
 	"bytes"
-	"errors"
+	"context"
 	"net"
-	"strconv"
 
 	"github.com/miekg/dns"
 	"github.com/pion/dtls/v4"
@@ -47,30 +46,13 @@ func NewDTLSListener(id, addr string, opt DTLSListenerOptions, resolver Resolver
 func (s *DTLSListener) Start() error {
 	Log.Info("starting listener", "id", s.id, "protocol", "dtls", "addr", s.Addr)
 
-	if s.opt.NetNS.usesXSocket() {
-		return errors.New("xsocket is not supported for DTLS listeners")
-	}
-	if s.opt.SocketOptions.active() {
-		Log.Warn("socket options (fwmark, bind-interface) are not supported for DTLS listeners", "id", s.id)
-	}
-
-	host, port, err := net.SplitHostPort(s.Server.Addr)
+	conn, err := ListenPacketInNetNS(context.Background(), s.opt.NetNS, "udp", s.Addr, s.opt.SocketOptions)
 	if err != nil {
 		return err
 	}
-	p, err := strconv.Atoi(port)
+	listener, err := dtls.Listen(conn, s.opt.DTLSOptions...)
 	if err != nil {
-		return err
-	}
-	addr := &net.UDPAddr{IP: net.ParseIP(host), Port: p}
-
-	var listener net.Listener
-	err = RunInNetNS(s.opt.NetNS, func() error {
-		var e error
-		listener, e = dtls.ListenAddr("udp", addr, s.opt.DTLSOptions...)
-		return e
-	})
-	if err != nil {
+		conn.Close()
 		return err
 	}
 	s.Server.Listener = dtlsListener{listener}
