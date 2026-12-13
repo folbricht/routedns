@@ -54,7 +54,7 @@ func startTestListener(t *testing.T, protocol string, opt ListenOptions, mutualT
 	case "doq":
 		s = NewQUICListener(id, addr, DoQListenerOptions{ListenOptions: opt, TLSConfig: tlsConfig}, upstream)
 	case "dtls":
-		s = NewDTLSListener(id, addr, DTLSListenerOptions{ListenOptions: opt, DTLSConfig: dtlsConfig}, upstream)
+		s = NewDTLSListener(id, addr, DTLSListenerOptions{ListenOptions: opt, DTLSOptions: dtlsConfig}, upstream)
 	default:
 		require.Fail(t, "unknown protocol")
 	}
@@ -120,7 +120,7 @@ func newTestClient(t *testing.T, protocol, addr, ca, crt, key string) Resolver {
 	case "doq":
 		c, err = NewDoQClient(id, addr, DoQClientOptions{TLSConfig: tlsConfig, QueryTimeout: timeout})
 	case "dtls":
-		c, err = NewDTLSClient(id, addr, DTLSClientOptions{DTLSConfig: dtlsConfig, QueryTimeout: timeout})
+		c, err = NewDTLSClient(id, addr, DTLSClientOptions{DTLSOptions: dtlsConfig, QueryTimeout: timeout})
 	default:
 		require.Fail(t, "unknown protocol")
 	}

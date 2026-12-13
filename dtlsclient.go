@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/miekg/dns"
-	"github.com/pion/dtls/v3"
+	"github.com/pion/dtls/v4"
 )
 
 // DTLSClient is a DNS-over-DTLS resolver.
@@ -34,7 +36,11 @@ type DTLSClientOptions struct {
 	// are not changed.
 	UDPSize uint16
 
-	DTLSConfig *dtls.Config
+	// Name in the server certificate. The host in the endpoint if empty.
+	ServerName string
+
+	// Options for the DTLS connection. ServerName replaces a name set in here.
+	DTLSOptions []dtls.ClientOption
 
 	QueryTimeout time.Duration
 
@@ -64,15 +70,14 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if err != nil {
 		return nil, err
 	}
-	// Any name is accepted in the server certificate if there's no ServerName. The config
-	// could be shared with other clients, so make a copy.
-	var dtlsConfig dtls.Config
-	if opt.DTLSConfig != nil {
-		dtlsConfig = *opt.DTLSConfig
+	// Any name is accepted in the server certificate if there's no server name. Set it
+	// last, an empty one in the options would turn off the check. The name in the
+	// handshake can't have a trailing dot (RFC 6066 3).
+	serverName := strings.TrimSuffix(opt.ServerName, ".")
+	if serverName == "" {
+		serverName = strings.TrimSuffix(host, ".")
 	}
-	if dtlsConfig.ServerName == "" {
-		dtlsConfig.ServerName = host
-	}
+	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 
 	// If a bootstrap address was provided, use the IP for the connection.
 	var ip net.IP
@@ -108,7 +113,7 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	client := &dtlsDialer{
 		raddr:         addr,
 		laddr:         laddr,
-		dtlsConfig:    &dtlsConfig,
+		dtlsOptions:   dtlsOptions,
 		netns:         opt.NetNS,
 		socketOptions: opt.SocketOptions,
 	}
@@ -145,7 +150,7 @@ func (d *DTLSClient) String() string {
 type dtlsDialer struct {
 	raddr         *net.UDPAddr
 	laddr         *net.UDPAddr
-	dtlsConfig    *dtls.Config
+	dtlsOptions   []dtls.ClientOption
 	netns         *NetNS
 	socketOptions SocketOptions
 }
@@ -162,7 +167,7 @@ func (d dtlsDialer) Dial(address string) (*dns.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := dtls.Client(pConn, d.raddr, d.dtlsConfig)
+	c, err := dtls.Client(pConn, d.raddr, d.dtlsOptions...)
 	if err != nil {
 		pConn.Close()
 		return nil, err

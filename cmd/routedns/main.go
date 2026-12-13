@@ -430,7 +430,7 @@ func run(opt options, args []string) error {
 				return fmt.Errorf("listener '%s': %w", id, err)
 			}
 			build = func() (rdns.Listener, error) {
-				return rdns.NewDTLSListener(id, l.Address, rdns.DTLSListenerOptions{DTLSConfig: dtlsConfig, ListenOptions: opt}, resolver), nil
+				return rdns.NewDTLSListener(id, l.Address, rdns.DTLSListenerOptions{DTLSOptions: dtlsConfig, ListenOptions: opt}, resolver), nil
 			}
 		case "doh":
 			if l.Transport == "quic" {
