@@ -253,10 +253,10 @@ func TestDTLSPSKAndMutualTLSRejected(t *testing.T) {
 }
 
 // Two peers both using the configs built here have to end up with forward secrecy.
-// DTLS 1.3 has that whichever suite is used. In DTLS 1.2 a server selects the first entry of
-// the client's list that it also supports, so it depends on the order of
-// pskCipherSuites and would silently regress if the other suites were moved to the
-// front.
+// DTLS 1.3 has that whichever suite is used, since both support ECDHE. In DTLS 1.2 a
+// server selects the first entry of the client's list that it also supports, so it
+// depends on the order of pskCipherSuites and would silently regress if the other
+// suites were moved to the front.
 func TestDTLSPSKNegotiatesForwardSecrecy(t *testing.T) {
 	psk := &PSK{Key: []byte("0123456789abcdef"), Identity: "client"}
 	serverConfig, err := DTLSServerConfig("", "", "", false, psk)

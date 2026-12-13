@@ -332,7 +332,7 @@ The server picks the first entry it also supports, so a peer that only implement
 
 The DTLS version is selected before the cipher suite. A peer that supports DTLS 1.3 with a pre-shared key needs one of the two DTLS 1.3 suites, there is no fallback to DTLS 1.2 if it only has others. It has to be limited to DTLS 1.2 in that case.
 
-Connections between two RouteDNS instances use DTLS 1.3 with forward secrecy. Of the DTLS 1.2 suites, the ECDHE ones are first because they are the only ones that provide it. The rest derive their keys from the shared secret alone, so anyone who obtains the key later can decrypt traffic captured earlier, and the key stays in a configuration file for its whole lifetime. Two peers that both support ECDHE therefore get forward secrecy, while constrained ones still fall through to a suite further down.
+Connections between two RouteDNS instances use DTLS 1.3 with forward secrecy. With other peers, DTLS 1.3 only provides it if the peer supports an ECDHE key exchange together with the key. Of the DTLS 1.2 suites, the ECDHE ones are first because they are the only ones that provide it. The rest derive their keys from the shared secret alone, so anyone who obtains the key later can decrypt traffic captured earlier, and the key stays in a configuration file for its whole lifetime. Two peers that both support ECDHE therefore get forward secrecy, while constrained ones still fall through to a suite further down.
 
 Note the key is a secret held in the configuration file, so the file should be readable only by the user RouteDNS runs as. Generating fewer than 16 bytes is allowed, since some devices use shorter keys, but logs a warning at startup: on this path the key is the only thing authenticating the connection.
 
