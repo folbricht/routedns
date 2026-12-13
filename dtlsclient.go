@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 
@@ -34,8 +35,10 @@ type DTLSClientOptions struct {
 	// are not changed.
 	UDPSize uint16
 
-	// Options for the DTLS connection. The name in the server certificate has to match
-	// the address of the endpoint unless there's a dtls.WithServerName.
+	// Name in the server certificate. The host in the endpoint if empty.
+	ServerName string
+
+	// Options for the DTLS connection. ServerName replaces a name set in here.
 	DTLSOptions []dtls.ClientOption
 
 	QueryTimeout time.Duration
@@ -66,9 +69,13 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if err != nil {
 		return nil, err
 	}
-	// Any name is accepted in the server certificate if there's no server name. It comes
-	// first so one in the options replaces it.
-	dtlsOptions := append([]dtls.ClientOption{dtls.WithServerName(host)}, opt.DTLSOptions...)
+	// Any name is accepted in the server certificate if there's no server name. Set it
+	// last, an empty one in the options would turn off the check.
+	serverName := opt.ServerName
+	if serverName == "" {
+		serverName = host
+	}
+	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 
 	// If a bootstrap address was provided, use the IP for the connection.
 	var ip net.IP

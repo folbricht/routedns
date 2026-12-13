@@ -225,10 +225,11 @@ Options:
 - All [common listener options](#listeners), except `xsocket` which is not supported for this protocol. Use `netns` instead.
 - `server-crt`, `server-key`, `ca`, `mutual-tls` - [TLS options](#listeners) for the server certificate and client validation. An EC certificate is normally used here. Required unless a `psk` is configured.
 - `psk` - Pre-shared key, hex-encoded, used to authenticate clients instead of a server certificate. Optional.
+- `psk-identity` - Identity that goes with the key. Only used if a client offers several, see below. Optional.
 
 `ip-version` has no effect on this listener.
 
-A pre-shared key is an alternative to a server certificate, intended for constrained clients that can't do a full certificate exchange. Both ends need the same key, and `psk` cannot be combined with `server-crt`/`server-key`. Clients can use any identity with the key. The `psk-identity` option of resolvers has no effect on listeners and logs a warning. `psk` cannot be combined with `mutual-tls`, since a pre-shared key handshake carries no client certificate. When a key is set, only pre-shared key cipher suites are offered; see [Pre-Shared Keys](resolvers.md#pre-shared-keys) for the list and for why the forward secret ones are preferred. The key is a secret held in the configuration file, so the file should be readable only by the user RouteDNS runs as.
+A pre-shared key is an alternative to a server certificate, intended for constrained clients that can't do a full certificate exchange. Both ends need the same key, and `psk` cannot be combined with `server-crt`/`server-key`. Clients can use any identity with the key. In DTLS 1.3 they can offer several, each with its own key. The listener then uses the one in `psk-identity`, or the first if that is not among them. `psk` cannot be combined with `mutual-tls`, since a pre-shared key handshake carries no client certificate. When a key is set, only pre-shared key cipher suites are offered; see [Pre-Shared Keys](resolvers.md#pre-shared-keys) for the list and for why the forward secret ones are preferred. The key is a secret held in the configuration file, so the file should be readable only by the user RouteDNS runs as.
 
 ```toml
 [listeners.local-dtls]

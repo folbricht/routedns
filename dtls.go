@@ -19,8 +19,9 @@ type PSK struct {
 	Key []byte
 
 	// Identity names the key so the server can select the right one. Required
-	// for clients, which send it during the handshake. Servers have a single
-	// key and accept any identity, they don't use this.
+	// for clients, which send it during the handshake. Optional for servers,
+	// which accept any identity. It selects the one that goes with the key if
+	// a client offers several.
 	Identity string
 }
 
@@ -117,7 +118,13 @@ func DTLSServerConfig(caFile, crtFile, keyFile string, mutualTLS bool, psk *PSK)
 			if len(identities) == 0 {
 				return nil, nil
 			}
-			return &dtls.PSK{Identity: identities[0], Key: psk.Key}, nil
+			identity := identities[0]
+			for _, id := range identities {
+				if string(id) == psk.Identity {
+					identity = id
+				}
+			}
+			return &dtls.PSK{Identity: identity, Key: psk.Key}, nil
 		}
 		opts = append(opts, dtls.WithPSK(nil, selectPSK), dtls.WithCipherSuites(pskCipherSuites...))
 	}
@@ -125,14 +132,10 @@ func DTLSServerConfig(caFile, crtFile, keyFile string, mutualTLS bool, psk *PSK)
 }
 
 // DTLSClientConfig is a convenience function that builds the options for DTLS clients
-// based on common options and certificate+key files. The name in the server certificate
-// has to match serverName, or the address of the server if it's empty. A non-nil psk
-// configures pre-shared key authentication instead of certificates.
-func DTLSClientConfig(caFile, crtFile, keyFile, serverName string, psk *PSK) ([]dtls.ClientOption, error) {
+// based on common options and certificate+key files. A non-nil psk configures
+// pre-shared key authentication instead of certificates.
+func DTLSClientConfig(caFile, crtFile, keyFile string, psk *PSK) ([]dtls.ClientOption, error) {
 	var opts []dtls.ClientOption
-	if serverName != "" {
-		opts = append(opts, dtls.WithServerName(serverName))
-	}
 
 	// Add client key/cert if provided
 	if crtFile != "" && keyFile != "" {

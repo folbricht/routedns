@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -39,7 +40,7 @@ func TestDTLSListenerPSK(t *testing.T) {
 	require.NoError(t, err)
 	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: serverConfig}, upstream)
 
-	clientConfig, err := DTLSClientConfig("", "", "", "", &PSK{Key: key, Identity: "test-client"})
+	clientConfig, err := DTLSClientConfig("", "", "", &PSK{Key: key, Identity: "test-client"})
 	require.NoError(t, err)
 	c, err := NewDTLSClient("test-dtls-psk-client", addr, DTLSClientOptions{DTLSOptions: clientConfig})
 	require.NoError(t, err)
@@ -49,6 +50,34 @@ func TestDTLSListenerPSK(t *testing.T) {
 	_, err = c.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
 	require.Equal(t, 1, upstream.HitCount())
+}
+
+// Clients can offer several identities. The listener uses the one it has the key for,
+// or the first if none has the name.
+func TestDTLSListenerPSKIdentity(t *testing.T) {
+	key, other := []byte("0123456789abcdef"), []byte("fedcba9876543210")
+	serverConfig, err := DTLSServerConfig("", "", "", false, &PSK{Key: key, Identity: "server"})
+	require.NoError(t, err)
+	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: serverConfig}, new(TestResolver))
+	raddr, err := net.ResolveUDPAddr("udp", addr)
+	require.NoError(t, err)
+
+	for name, psks := range map[string][]dtls.PSK{
+		"matching identity": {{Identity: []byte("other"), Key: other}, {Identity: []byte("server"), Key: key}},
+		"first identity":    {{Identity: []byte("client"), Key: key}, {Identity: []byte("other"), Key: other}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := dtls.Dial("udp", raddr,
+				dtls.WithPSK(func() ([]dtls.PSK, error) { return psks, nil }, nil),
+				dtls.WithCipherSuites(pskCipherSuites...),
+			)
+			require.NoError(t, err)
+			defer conn.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			require.NoError(t, conn.HandshakeContext(ctx))
+		})
+	}
 }
 
 // The key has to be verified, not just accepted, so a client with the wrong
@@ -61,7 +90,7 @@ func TestDTLSListenerPSKMismatch(t *testing.T) {
 	require.NoError(t, err)
 	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: serverConfig}, upstream)
 
-	clientConfig, err := DTLSClientConfig("", "", "", "", &PSK{Key: []byte{0xff, 0xfe, 0xfd, 0xfc}, Identity: "test-client"})
+	clientConfig, err := DTLSClientConfig("", "", "", &PSK{Key: []byte{0xff, 0xfe, 0xfd, 0xfc}, Identity: "test-client"})
 	require.NoError(t, err)
 	c, err := NewDTLSClient("test-dtls-psk-mismatch-client", addr, DTLSClientOptions{DTLSOptions: clientConfig, QueryTimeout: time.Second})
 	require.NoError(t, err)
@@ -170,7 +199,7 @@ func TestDTLSLargeAnswer(t *testing.T) {
 	require.NoError(t, err)
 	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: serverConfig}, upstream)
 
-	clientConfig, err := DTLSClientConfig("testdata/ca.crt", "", "", "", nil)
+	clientConfig, err := DTLSClientConfig("testdata/ca.crt", "", "", nil)
 	require.NoError(t, err)
 	c, err := NewDTLSClient("test-dtls-large-answer", addr, DTLSClientOptions{DTLSOptions: clientConfig})
 	require.NoError(t, err)
@@ -189,7 +218,7 @@ func TestDTLSLargeAnswer(t *testing.T) {
 // A client PSK without an identity is rejected up front, since pion fails the
 // dial with the same requirement.
 func TestDTLSClientPSKRequiresIdentity(t *testing.T) {
-	_, err := DTLSClientConfig("", "", "", "", &PSK{Key: []byte{0x01}})
+	_, err := DTLSClientConfig("", "", "", &PSK{Key: []byte{0x01}})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "psk-identity is required")
 }
@@ -208,7 +237,7 @@ func TestDTLSPSKAndCertificateRejected(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "cannot be combined with a certificate")
 
-			_, err = DTLSClientConfig("", tc.crt, tc.key, "", &PSK{Key: []byte{0x01}, Identity: "client"})
+			_, err = DTLSClientConfig("", tc.crt, tc.key, &PSK{Key: []byte{0x01}, Identity: "client"})
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "cannot be combined with a certificate")
 		})
@@ -235,7 +264,7 @@ func TestDTLSPSKNegotiatesForwardSecrecy(t *testing.T) {
 	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: serverConfig}, new(TestResolver))
 	raddr, err := net.ResolveUDPAddr("udp", addr)
 	require.NoError(t, err)
-	clientConfig, err := DTLSClientConfig("", "", "", "", psk)
+	clientConfig, err := DTLSClientConfig("", "", "", psk)
 	require.NoError(t, err)
 
 	for name, test := range map[string]struct {
@@ -296,12 +325,14 @@ func TestDTLSClientServerName(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			config, err := DTLSClientConfig("testdata/ca.crt", "", "", test.serverName, nil)
+			config, err := DTLSClientConfig("testdata/ca.crt", "", "", nil)
 			require.NoError(t, err)
 			c, err := NewDTLSClient("test-dtls-client", net.JoinHostPort(test.host, port), DTLSClientOptions{
 				BootstrapAddr: test.bootstrap,
-				DTLSOptions:   config,
-				QueryTimeout:  time.Second,
+				ServerName:    test.serverName,
+				// An empty name must not turn off the check
+				DTLSOptions:  append(config, dtls.WithServerName("")),
+				QueryTimeout: time.Second,
 			})
 			require.NoError(t, err)
 

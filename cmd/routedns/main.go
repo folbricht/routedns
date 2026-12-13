@@ -425,9 +425,6 @@ func run(opt options, args []string) error {
 			if err != nil {
 				return fmt.Errorf("listener '%s': %w", id, err)
 			}
-			if l.PSKIdentity != "" {
-				rdns.Log.Warn("psk-identity has no effect on listeners", "id", id)
-			}
 			dtlsConfig, err := rdns.DTLSServerConfig(l.CA, l.ServerCrt, l.ServerKey, l.MutualTLS, psk)
 			if err != nil {
 				return fmt.Errorf("listener '%s': %w", id, err)

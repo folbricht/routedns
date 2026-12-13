@@ -131,7 +131,7 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 		if err != nil {
 			return fmt.Errorf("resolver '%s': %w", id, err)
 		}
-		dtlsConfig, err := rdns.DTLSClientConfig(r.CA, r.ClientCrt, r.ClientKey, r.ServerName, psk)
+		dtlsConfig, err := rdns.DTLSClientConfig(r.CA, r.ClientCrt, r.ClientKey, psk)
 		if err != nil {
 			return fmt.Errorf("resolver '%s': %w", id, err)
 		}
@@ -140,6 +140,7 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 			LocalAddr:     net.ParseIP(r.LocalAddr),
 			LocalAddrV4:   net.ParseIP(r.LocalAddrV4),
 			LocalAddrV6:   net.ParseIP(r.LocalAddrV6),
+			ServerName:    r.ServerName,
 			DTLSOptions:   dtlsConfig,
 			UDPSize:       r.EDNS0UDPSize,
 			QueryTimeout:  time.Duration(r.QueryTimeout) * time.Second,

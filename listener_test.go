@@ -102,7 +102,7 @@ func newTestClient(t *testing.T, protocol, addr, ca, crt, key string) Resolver {
 	t.Helper()
 	tlsConfig, err := TLSClientConfig(ca, crt, key, "")
 	require.NoError(t, err)
-	dtlsConfig, err := DTLSClientConfig(ca, crt, key, "", nil)
+	dtlsConfig, err := DTLSClientConfig(ca, crt, key, nil)
 	require.NoError(t, err)
 
 	var c Resolver
