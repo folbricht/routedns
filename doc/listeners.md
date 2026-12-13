@@ -16,7 +16,7 @@ Common options for all listeners:
 - `resolver` - Name/identifier of the next element in the pipeline. Can be a router, group, modifier or resolver.
 - `allowed-net` - Array of network addresses that are allowed to send queries to this listener, in CIDR notation, such as `["192.167.1.0/24", "::1/128"]`. If not set, no filter is applied, all clients can send queries.
 - `netns` - Linux network namespace for the listening socket. Can be a name (looked up in `/var/run/netns/`) or an absolute path (e.g. `/proc/PID/ns/net`). Optional, Linux only. See [Network Namespace Support](resolvers.md#network-namespace-support).
-- `xsocket` - Path to an `xsocket-server` Unix socket. The listening socket is created in that server's network namespace without requiring `CAP_SYS_ADMIN`. Mutually exclusive with `netns`. Not supported for `dtls` listeners (use `netns` instead). Optional, Linux only. See [Network Namespace Support](resolvers.md#network-namespace-support).
+- `xsocket` - Path to an `xsocket-server` Unix socket. The listening socket is created in that server's network namespace without requiring `CAP_SYS_ADMIN`. Mutually exclusive with `netns`. Optional, Linux only. See [Network Namespace Support](resolvers.md#network-namespace-support).
 - `fwmark` - Linux firewall mark (`SO_MARK`) to set on the listening socket. Used for netfilter matching and policy routing. Optional, Linux only, integer. See [Firewall Mark and Interface Binding](resolvers.md#firewall-mark-and-interface-binding).
 - `bind-if` - Bind the listening socket to a specific network interface (`SO_BINDTODEVICE`). Useful for VRFs or restricting a listener to one interface. Optional, Linux only. See [Firewall Mark and Interface Binding](resolvers.md#firewall-mark-and-interface-binding).
 
@@ -222,7 +222,7 @@ DTLS listeners are instantiated with `protocol = "dtls"` in the listeners sectio
 
 Options:
 
-- All [common listener options](#listeners), except `xsocket` which is not supported for this protocol. Use `netns` instead.
+- All [common listener options](#listeners).
 - `server-crt`, `server-key`, `ca`, `mutual-tls` - [TLS options](#listeners) for the server certificate and client validation. An EC certificate is normally used here. Required unless a `psk` is configured.
 - `psk` - Pre-shared key, hex-encoded, used to authenticate clients instead of a server certificate. Optional.
 - `psk-identity` - Identity that goes with the key. Only used if a client offers several, see below. Optional.
