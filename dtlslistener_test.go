@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,6 +113,41 @@ func TestDTLSListenerAbandonedHandshake(t *testing.T) {
 	case <-time.After(2 * dtlsHandshakeTimeout):
 		require.Fail(t, "listener did not stop")
 	}
+}
+
+// An answer of the size the client allows is padded up to that size, and has to fit
+// into the read buffer together with its length.
+func TestDTLSLargeAnswer(t *testing.T) {
+	const udpSize = 4096
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		for range 18 {
+			a.Answer = append(a.Answer, &dns.TXT{
+				Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+				Txt: []string{strings.Repeat("a", 200)},
+			})
+		}
+		return a, nil
+	}}
+	serverConfig, err := DTLSServerConfig("", "testdata/server.crt", "testdata/server.key", false, nil)
+	require.NoError(t, err)
+	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSConfig: serverConfig}, upstream)
+
+	clientConfig, err := DTLSClientConfig("testdata/ca.crt", "", "", nil)
+	require.NoError(t, err)
+	c, err := NewDTLSClient("test-dtls-large-answer", addr, DTLSClientOptions{DTLSConfig: clientConfig})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeTXT)
+	q.SetEdns0(udpSize, false)
+	a, err := c.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.False(t, a.Truncated)
+	require.Len(t, a.Answer, 18)
+	a.Compress = true
+	require.Equal(t, udpSize, a.Len())
 }
 
 // A client PSK without an identity is rejected up front, since pion fails the

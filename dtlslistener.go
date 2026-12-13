@@ -16,6 +16,10 @@ import (
 // covers the handshake for DoT, but not for DTLS.
 const dtlsHandshakeTimeout = 2 * time.Second
 
+// Size of the largest packet dtls.Conn can receive. Read() fails on buffers that are smaller
+// than the data in a packet, which is a DNS message with a 2-byte length.
+const dtlsReadBufferSize = 8192
+
 // DTLSListener is a DNS listener/server for DNS-over-DTLS.
 type DTLSListener struct {
 	*dns.Server
@@ -130,7 +134,7 @@ func (c *dtlsConn) Read(b []byte) (int, error) {
 		}
 	}
 	if c.buf == nil || c.buf.Len() == 0 {
-		tmp := make([]byte, 4096)
+		tmp := make([]byte, dtlsReadBufferSize)
 		n, err = c.Conn.Read(tmp)
 		c.buf = bytes.NewBuffer(tmp[:n])
 	}
