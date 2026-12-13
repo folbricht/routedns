@@ -40,12 +40,6 @@ linters:
       # Close on cleanup paths, which make up most of what errcheck finds here.
       - std-error-handling
     rules:
-      # pion/dtls deprecated its config and constructor API in favour of the
-      # options-based one. Migrating is a real change with behaviour risk, so
-      # it is tracked separately rather than blocking the linter landing.
-      - linters: [staticcheck]
-        text: "SA1019: github\\.com/pion/dtls/v3\\."
-        path: (dtls|dtlsclient|dtlslistener)\.go
       # The config keeps the cache-size and gc-period options working by
       # passing them on in the deprecated CacheOptions fields.
       - linters: [staticcheck]

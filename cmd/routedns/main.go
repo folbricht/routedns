@@ -425,12 +425,15 @@ func run(opt options, args []string) error {
 			if err != nil {
 				return fmt.Errorf("listener '%s': %w", id, err)
 			}
+			if l.PSKIdentity != "" {
+				rdns.Log.Warn("psk-identity has no effect on listeners", "id", id)
+			}
 			dtlsConfig, err := rdns.DTLSServerConfig(l.CA, l.ServerCrt, l.ServerKey, l.MutualTLS, psk)
 			if err != nil {
 				return fmt.Errorf("listener '%s': %w", id, err)
 			}
 			build = func() (rdns.Listener, error) {
-				return rdns.NewDTLSListener(id, l.Address, rdns.DTLSListenerOptions{DTLSConfig: dtlsConfig, ListenOptions: opt}, resolver), nil
+				return rdns.NewDTLSListener(id, l.Address, rdns.DTLSListenerOptions{DTLSOptions: dtlsConfig, ListenOptions: opt}, resolver), nil
 			}
 		case "doh":
 			if l.Transport == "quic" {

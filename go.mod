@@ -14,7 +14,7 @@ require (
 	github.com/jtacoma/uritemplates v1.0.0
 	github.com/miekg/dns v1.1.74
 	github.com/oschwald/maxminddb-golang v1.13.1
-	github.com/pion/dtls/v3 v3.1.16
+	github.com/pion/dtls/v4 v4.0.3
 	github.com/quic-go/quic-go v0.66.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/spf13/cobra v1.10.2

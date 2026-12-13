@@ -214,7 +214,7 @@ Example config files: [odoh-listener.toml](../cmd/routedns/example-config/odoh-l
 
 `protocol = "dtls"`
 
-Similar to DoT, but uses a DTLS (UDP) connection as transport as per [RFC8094](https://tools.ietf.org/html/rfc8094).
+Similar to DoT, but uses a DTLS (UDP) connection as transport as per [RFC8094](https://tools.ietf.org/html/rfc8094). DTLS 1.3 and DTLS 1.2 are supported.
 
 ### Configuration
 
@@ -225,19 +225,17 @@ Options:
 - All [common listener options](#listeners), except `xsocket` which is not supported for this protocol. Use `netns` instead.
 - `server-crt`, `server-key`, `ca`, `mutual-tls` - [TLS options](#listeners) for the server certificate and client validation. An EC certificate is normally used here. Required unless a `psk` is configured.
 - `psk` - Pre-shared key, hex-encoded, used to authenticate clients instead of a server certificate. Optional.
-- `psk-identity` - Identity hint offered to clients so they can select the matching key. Optional.
 
 `ip-version` has no effect on this listener.
 
-A pre-shared key is an alternative to a server certificate, intended for constrained clients that can't do a full certificate exchange. Both ends need the same key, and `psk` cannot be combined with `server-crt`/`server-key`. Unlike on a resolver, `psk-identity` is optional here and is only a hint to the client. `psk` cannot be combined with `mutual-tls`, since a pre-shared key handshake carries no client certificate. When a key is set, only pre-shared key cipher suites are offered; see [Pre-Shared Keys](resolvers.md#pre-shared-keys) for the list and for why the forward secret one is preferred. The key is a secret held in the configuration file, so the file should be readable only by the user RouteDNS runs as.
+A pre-shared key is an alternative to a server certificate, intended for constrained clients that can't do a full certificate exchange. Both ends need the same key, and `psk` cannot be combined with `server-crt`/`server-key`. Clients can use any identity with the key. The `psk-identity` option of resolvers has no effect on listeners and logs a warning. `psk` cannot be combined with `mutual-tls`, since a pre-shared key handshake carries no client certificate. When a key is set, only pre-shared key cipher suites are offered; see [Pre-Shared Keys](resolvers.md#pre-shared-keys) for the list and for why the forward secret ones are preferred. The key is a secret held in the configuration file, so the file should be readable only by the user RouteDNS runs as.
 
 ```toml
 [listeners.local-dtls]
-address      = ":853"
-protocol     = "dtls"
-resolver     = "cloudflare-dot"
-psk          = "0102030405060708090a0b0c0d0e0f10"
-psk-identity = "routedns-server"
+address  = ":853"
+protocol = "dtls"
+resolver = "cloudflare-dot"
+psk      = "0102030405060708090a0b0c0d0e0f10"
 ```
 
 ### Examples

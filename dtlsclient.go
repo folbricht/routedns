@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-	"github.com/pion/dtls/v3"
+	"github.com/pion/dtls/v4"
 )
 
 // DTLSClient is a DNS-over-DTLS resolver.
@@ -34,7 +34,9 @@ type DTLSClientOptions struct {
 	// are not changed.
 	UDPSize uint16
 
-	DTLSConfig *dtls.Config
+	// Options for the DTLS connection. The name in the server certificate has to match
+	// the address of the endpoint unless there's a dtls.WithServerName.
+	DTLSOptions []dtls.ClientOption
 
 	QueryTimeout time.Duration
 
@@ -64,15 +66,9 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if err != nil {
 		return nil, err
 	}
-	// Any name is accepted in the server certificate if there's no ServerName. The config
-	// could be shared with other clients, so make a copy.
-	var dtlsConfig dtls.Config
-	if opt.DTLSConfig != nil {
-		dtlsConfig = *opt.DTLSConfig
-	}
-	if dtlsConfig.ServerName == "" {
-		dtlsConfig.ServerName = host
-	}
+	// Any name is accepted in the server certificate if there's no server name. It comes
+	// first so one in the options replaces it.
+	dtlsOptions := append([]dtls.ClientOption{dtls.WithServerName(host)}, opt.DTLSOptions...)
 
 	// If a bootstrap address was provided, use the IP for the connection.
 	var ip net.IP
@@ -108,7 +104,7 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	client := &dtlsDialer{
 		raddr:         addr,
 		laddr:         laddr,
-		dtlsConfig:    &dtlsConfig,
+		dtlsOptions:   dtlsOptions,
 		netns:         opt.NetNS,
 		socketOptions: opt.SocketOptions,
 	}
@@ -145,7 +141,7 @@ func (d *DTLSClient) String() string {
 type dtlsDialer struct {
 	raddr         *net.UDPAddr
 	laddr         *net.UDPAddr
-	dtlsConfig    *dtls.Config
+	dtlsOptions   []dtls.ClientOption
 	netns         *NetNS
 	socketOptions SocketOptions
 }
@@ -162,7 +158,7 @@ func (d dtlsDialer) Dial(address string) (*dns.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := dtls.Client(pConn, d.raddr, d.dtlsConfig)
+	c, err := dtls.Client(pConn, d.raddr, d.dtlsOptions...)
 	if err != nil {
 		pConn.Close()
 		return nil, err
