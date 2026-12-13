@@ -319,6 +319,8 @@ func TestDTLSClientServerName(t *testing.T) {
 		"bootstrap, other address":        {"other.test", "127.0.0.1", "", false},
 		"bootstrap, matching server name": {"other.test", "127.0.0.1", "server.test", true},
 		"bootstrap, other server name":    {"server.test", "127.0.0.1", "other.test", false},
+		"bootstrap, trailing dot":         {"server.test.", "127.0.0.1", "", true},
+		"server name with trailing dot":   {"127.0.0.1", "", "server.test.", true},
 		"other address":                   {"127.0.0.1", "", "", false},
 		"matching server name":            {"127.0.0.1", "", "server.test", true},
 		"other server name":               {"127.0.0.1", "", "other.test", false},

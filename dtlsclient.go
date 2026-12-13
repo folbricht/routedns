@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/miekg/dns"
@@ -75,6 +76,8 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if serverName == "" {
 		serverName = host
 	}
+	// The name in the handshake can't have a trailing dot (RFC 6066 3)
+	serverName = strings.TrimSuffix(serverName, ".")
 	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 
 	// If a bootstrap address was provided, use the IP for the connection.
