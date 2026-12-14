@@ -134,6 +134,7 @@ type group struct {
 	ServfailError  bool `toml:"servfail-error"`  // If true, SERVFAIL responses are considered errors and cause failover etc.
 	EmptyError     bool `toml:"empty-error"`     // If true, empty responses are considered errors and cause failover etc.
 	FailurePenalty uint `toml:"failure-penalty"` // Time in seconds recorded as the RTT penalty for persistently failing resolvers in load-balance groups. 0 (default) disables the penalty.
+	HedgeDelay     uint `toml:"hedge-delay"`     // Time in milliseconds after which a load-balance group also asks a second resolver. 0 (default) disables it.
 
 	// Cache options
 	Backend                  *cacheBackend

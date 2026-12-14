@@ -43,6 +43,7 @@ type LoadBalance struct {
 	// Per-resolver current rttEMA in microseconds, published under
 	// routedns.router.<id>.rtt keyed by resolver String().
 	rttVars   []*expvar.Float
+	hedge     *expvar.Int // routedns.router.<id>.hedge, queries sent to a second resolver
 	randFloat func() float64
 }
 
@@ -74,6 +75,10 @@ type LoadBalanceOptions struct {
 	// Determines if an empty response returned by a resolver should be considered an
 	// error response and trigger a failover.
 	EmptyError bool
+
+	// Ask a second resolver as well if a query has no successful response after
+	// this long, and use whichever succeeds first. 0 disables it.
+	HedgeDelay time.Duration
 }
 
 var _ Resolver = &LoadBalance{}
@@ -93,6 +98,7 @@ func NewLoadBalance(id string, opt LoadBalanceOptions, resolvers ...Resolver) *L
 		opt:       opt,
 		metrics:   newFailRouterMetrics(id, len(resolvers)),
 		rttVars:   rttVars,
+		hedge:     getVarInt("router", id, "hedge"),
 		randFloat: rand.Float64,
 	}
 }
@@ -104,6 +110,10 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
 	if r.opt.EmptyError {
 		q = withEDNS0(q)
+	}
+	// Other opcodes change state upstream, so they aren't sent to two resolvers at once.
+	if r.opt.HedgeDelay > 0 && len(r.resolvers) > 1 && isReplayableOpcode(q.Opcode) {
+		return r.resolveHedged(q, ci)
 	}
 	var buf [8]int
 	var remaining []int
@@ -122,35 +132,9 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	)
 	for len(remaining) > 0 {
 		pos := r.pick(remaining)
-		idx := remaining[pos]
-		resolver := r.resolvers[idx]
-
-		r.metrics.route.Add(resolver.String(), 1)
-		log.Debug("forwarding query to resolver", "resolver", resolver.String())
-
-		start := time.Now()
-		a, err = resolver.Resolve(q.Copy(), ci)
-		elapsed := time.Since(start)
-		if err == nil && r.isSuccessResponse(a) {
-			r.updateOnSuccess(idx, elapsed)
+		var ok bool
+		if a, ok, err = r.attempt(remaining[pos], q.Copy(), ci, log); ok {
 			return a, nil
-		}
-
-		log.Debug("resolver returned failure",
-			"resolver", resolver.String(), "error", err)
-		r.metrics.failure.Add(resolver.String(), 1)
-		// Count every failure as a failover to stay consistent with FailRotate
-		// (which increments on every failure, including the last/only resolver).
-		// This keeps routedns.router.<id>.failover comparable across groups and
-		// preserves the signal for a completely broken single-resolver group.
-		r.metrics.failover.Add(1)
-		penalized := r.updateOnFailure(idx, elapsed)
-		if penalized {
-			Log.Debug("penalizing resolver",
-				"id", r.id,
-				"resolver", resolver.String(),
-				"penalty", r.opt.FailurePenalty,
-			)
 		}
 
 		remaining[pos] = remaining[len(remaining)-1]
@@ -160,6 +144,114 @@ func (r *LoadBalance) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		err = errors.New("no active resolvers left")
 	}
 	return a, err
+}
+
+// attempt sends the query to one resolver and records the outcome. It's not ok
+// if that failed, which includes responses that count as failures.
+func (r *LoadBalance) attempt(idx int, q *dns.Msg, ci ClientInfo, log queryLogger) (a *dns.Msg, ok bool, err error) {
+	resolver := r.resolvers[idx]
+
+	r.metrics.route.Add(resolver.String(), 1)
+	log.Debug("forwarding query to resolver", "resolver", resolver.String())
+
+	start := time.Now()
+	a, err = resolver.Resolve(q, ci)
+	elapsed := time.Since(start)
+	if err == nil && r.isSuccessResponse(a) {
+		r.updateOnSuccess(idx, elapsed)
+		return a, true, nil
+	}
+
+	log.Debug("resolver returned failure",
+		"resolver", resolver.String(), "error", err)
+	r.metrics.failure.Add(resolver.String(), 1)
+	// Count every failure as a failover to stay consistent with FailRotate
+	// (which increments on every failure, including the last/only resolver).
+	// This keeps routedns.router.<id>.failover comparable across groups and
+	// preserves the signal for a completely broken single-resolver group.
+	r.metrics.failover.Add(1)
+	penalized := r.updateOnFailure(idx, elapsed)
+	if penalized {
+		Log.Debug("penalizing resolver",
+			"id", r.id,
+			"resolver", resolver.String(),
+			"penalty", r.opt.FailurePenalty,
+		)
+	}
+	return a, false, err
+}
+
+// resolveHedged is Resolve for groups with a hedge delay. Resolvers are picked
+// in the same way, but if there's no successful response after the delay, the
+// next one is asked without waiting for the first. That's done once per query,
+// so no more than two resolvers are asked at a time. An answer is returned as
+// soon as there is one. Any other result is the same as without the delay.
+func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+	type result struct {
+		pick int
+		a    *dns.Msg
+		ok   bool
+		err  error
+	}
+	remaining := make([]int, len(r.resolvers))
+	for i := range remaining {
+		remaining[i] = i
+	}
+	// Buffered since the slower resolver's result is never read.
+	results := make(chan result, len(r.resolvers))
+	picks := 0
+	ask := func() {
+		pos := r.pick(remaining)
+		idx := remaining[pos]
+		remaining[pos] = remaining[len(remaining)-1]
+		remaining = remaining[:len(remaining)-1]
+		pick := picks
+		picks++
+		// Resolvers change the query in place, and the slower one still has
+		// it when Resolve has returned and q belongs to the caller again.
+		q := q.Copy()
+		go func() {
+			a, ok, err := r.attempt(idx, q, ci, logger(r.id, q, ci))
+			results <- result{pick, a, ok, err}
+		}()
+	}
+
+	ask()
+	hedge := time.NewTimer(r.opt.HedgeDelay)
+	defer hedge.Stop()
+	var (
+		done = make([]*result, len(r.resolvers)) // by pick
+		next int                                 // first pick without a result
+		held bool                                // waiting for a resolver picked before a success
+	)
+	for next < picks {
+		select {
+		case <-hedge.C:
+			if len(remaining) > 0 {
+				r.hedge.Add(1)
+				ask()
+			}
+		case res := <-results:
+			if res.ok && res.a != nil && res.a.Rcode != dns.RcodeServerFailure {
+				return res.a, nil
+			}
+			// A failure, a dropped query or a SERVFAIL counts in the order the
+			// resolvers were picked, so a hedge can't turn an answer the first
+			// resolver may still give into one of these.
+			done[res.pick] = &res
+			for ; next < picks && done[next] != nil; next++ {
+				if done[next].ok {
+					return done[next].a, nil
+				}
+			}
+			// Without the delay the query would end with a success, so no more are asked
+			held = held || res.ok
+			if !held && len(remaining) > 0 {
+				ask()
+			}
+		}
+	}
+	return done[picks-1].a, done[picks-1].err
 }
 
 func (r *LoadBalance) String() string {

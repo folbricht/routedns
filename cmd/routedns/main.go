@@ -607,6 +607,7 @@ func instantiateGroup(id string, g group, resolvers map[string]rdns.Resolver) er
 	case "load-balance":
 		opt := rdns.LoadBalanceOptions{
 			FailurePenalty: time.Duration(g.FailurePenalty) * time.Second,
+			HedgeDelay:     time.Duration(g.HedgeDelay) * time.Millisecond,
 			ServfailError:  g.ServfailError,
 			EmptyError:     g.EmptyError,
 		}
