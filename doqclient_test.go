@@ -114,8 +114,9 @@ func TestDoQClient0RTTHoldsNonReplayableOpcode(t *testing.T) {
 
 // doqEarlyRecorder is a minimal DoQ server that answers queries and records
 // whether each one arrived before its connection finished the handshake, ie.
-// as 0-RTT data. It never answers queries for doqHangName, and reports why
-// their streams ended on hangEnded.
+// as 0-RTT data. It never answers queries for doqHangName, and doesn't end the
+// stream after the answer for doqLateFinName. It reports why those streams ended
+// on hangEnded.
 type doqEarlyRecorder struct {
 	addr      string
 	transport *quic.Transport
@@ -127,7 +128,10 @@ type doqEarlyRecorder struct {
 	seen      []doqRecordedQuery
 }
 
-const doqHangName = "hang.example."
+const (
+	doqHangName    = "hang.example."
+	doqLateFinName = "late-fin.example."
+)
 
 type doqRecordedQuery struct {
 	opcode int
@@ -231,6 +235,24 @@ func (r *doqEarlyRecorder) handleStream(stream *quic.Stream, early bool) {
 	binary.BigEndian.PutUint16(out, uint16(len(p)))
 	copy(out[2:], p)
 	_, _ = stream.Write(out)
+	if len(q.Question) > 0 && q.Question[0].Name == doqLateFinName {
+		<-stream.Context().Done()
+		r.hangEnded <- context.Cause(stream.Context())
+	}
+}
+
+// requireCancelled waits for the client to cancel a stream on hangEnded.
+func (r *doqEarlyRecorder) requireCancelled(t *testing.T, code quic.StreamErrorCode) {
+	t.Helper()
+	select {
+	case cause := <-r.hangEnded:
+		var streamErr *quic.StreamError
+		require.ErrorAs(t, cause, &streamErr)
+		require.True(t, streamErr.Remote)
+		require.Equal(t, code, streamErr.ErrorCode)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the server's stream is still open")
+	}
 }
 
 // closeCurrentConn drops the connection the client is using, so its next query
@@ -415,16 +437,54 @@ func TestDoQClientCancelsTimedOutQuery(t *testing.T) {
 	q.SetQuestion(doqHangName, dns.TypeA)
 	_, err = d.Resolve(q, ClientInfo{})
 	require.Error(t, err)
+	server.requireCancelled(t, DOQRequestCancelled)
+}
 
-	select {
-	case cause := <-server.hangEnded:
-		var streamErr *quic.StreamError
-		require.ErrorAs(t, cause, &streamErr)
-		require.True(t, streamErr.Remote)
-		require.Equal(t, quic.StreamErrorCode(DOQRequestCancelled), streamErr.ErrorCode)
-	case <-time.After(2 * time.Second):
-		t.Fatal("the server's stream for the timed-out query is still open")
+// That includes queries sent as 0-RTT data. Late responses to them would use up
+// the flow control window of the connection otherwise.
+func TestDoQClientCancelsTimedOutEarlyQuery(t *testing.T) {
+	server := startDoQEarlyRecorder(t)
+
+	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq", server.addr, DoQClientOptions{TLSConfig: tlsClientConfig, Use0RTT: true, QueryTimeout: 300 * time.Millisecond})
+	require.NoError(t, err)
+
+	// Get a session ticket
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	_, err = d.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+
+	// The handshake can be faster than the query, so it may take a few attempts
+	q.SetQuestion(doqHangName, dns.TypeA)
+	for range 10 {
+		server.closeCurrentConn(t)
+		_, err = d.Resolve(q, ClientInfo{})
+		require.Error(t, err)
+		server.requireCancelled(t, DOQRequestCancelled)
+		if server.last(t).early {
+			return
+		}
 	}
+	t.Fatal("no query was sent as 0-RTT")
+}
+
+// The end of the stream can arrive after the response. The client must not leave
+// the stream open in that case, or the connection keeps it.
+func TestDoQClientReleasesAnsweredStream(t *testing.T) {
+	server := startDoQEarlyRecorder(t)
+
+	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq", server.addr, DoQClientOptions{TLSConfig: tlsClientConfig})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion(doqLateFinName, dns.TypeA)
+	_, err = d.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	server.requireCancelled(t, DOQNoError)
 }
 
 // A replaced connection takes queries again when the current one is full.
