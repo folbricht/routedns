@@ -232,11 +232,11 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 				ask()
 			}
 		case res := <-results:
-			if res.ok && res.a != nil && res.a.Rcode != dns.RcodeServerFailure {
+			if res.ok && res.a != nil && (res.a.Rcode == dns.RcodeSuccess || res.a.Rcode == dns.RcodeNameError) {
 				return res.a, nil
 			}
-			// A failure, a dropped query or a SERVFAIL counts in the order the
-			// resolvers were picked, so a hedge can't turn an answer the first
+			// A failure, a dropped query or an error response counts in the order
+			// the resolvers were picked, so a hedge can't turn an answer the first
 			// resolver may still give into one of these.
 			done[res.pick] = &res
 			for ; next < picks && done[next] != nil; next++ {
