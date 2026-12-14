@@ -281,15 +281,23 @@ func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *n
 		return nil, "getstream", err
 	}
 	defer func() {
+		// Always stop reading, or the connection keeps the stream until its end
+		// was read. Unread data in it takes up the flow control window that all
+		// queries on the connection share. This does nothing if the end arrived
+		// with the response.
+		if err == nil {
+			stream.CancelRead(DOQNoError)
+			return
+		}
 		// Tell the server to drop a query that failed, which frees its stream
-		// for another one. Not for a stream opened before the handshake
-		// completed: if the server rejects 0-RTT, quic-go reuses its ID for a
-		// later stream, and since this one had finished writing, CancelWrite
-		// would still send a RESET_STREAM, which the server applies to that
-		// later stream.
-		if err != nil && !early {
+		// for another one.
+		stream.CancelRead(DOQRequestCancelled)
+		// Not for a stream opened before the handshake completed: if the server
+		// rejects 0-RTT, quic-go reuses its ID for a later stream, and since this
+		// one had finished writing, CancelWrite would still send a RESET_STREAM,
+		// which the server applies to that later stream.
+		if !early {
 			stream.CancelWrite(DOQRequestCancelled)
-			stream.CancelRead(DOQRequestCancelled)
 		}
 	}()
 	deadline, _ := ctx.Deadline()
