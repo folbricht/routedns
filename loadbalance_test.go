@@ -3,6 +3,7 @@ package rdns
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -457,4 +458,130 @@ func TestLoadBalanceAllResolversFail(t *testing.T) {
 	require.ErrorIs(t, err, err2) // randFloat=0 picks r1 first, then r2; last error wins
 	require.Equal(t, 1, r1.HitCount())
 	require.Equal(t, 1, r2.HitCount())
+}
+
+// A resolver that answers, or fails with err, after a delay. It also fails if
+// the query changed in the meantime.
+func delayedResolver(d time.Duration, err error) *TestResolver {
+	return &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		id := q.Id
+		time.Sleep(d)
+		if q.Id != id {
+			return nil, errors.New("query changed")
+		}
+		if err != nil {
+			return nil, err
+		}
+		return q, nil
+	}}
+}
+
+func TestLoadBalanceHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opt := LoadBalanceOptions{HedgeDelay: 100 * time.Millisecond}
+		slow := delayedResolver(500*time.Millisecond, nil)
+		fast := delayedResolver(10*time.Millisecond, nil)
+		q := new(dns.Msg)
+		q.SetQuestion("test.com.", dns.TypeA)
+
+		// The slow resolver is asked first, the fast one after the delay
+		g := NewLoadBalance("test-lb-hedge", opt, slow, fast)
+		g.randFloat = func() float64 { return 0 }
+		hedges := g.hedge.Value()
+		start := time.Now()
+		_, err := g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, 110*time.Millisecond, time.Since(start))
+		require.Equal(t, hedges+1, g.hedge.Value())
+
+		// The response time of the slow one counts when it arrives. It has its
+		// own copy of the query, which is the caller's again by then.
+		q.Id++
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, float64(500_000), g.stats[0].rttEMA)
+		require.False(t, g.stats[0].emaInflated)
+
+		// A resolver that answers within the delay is the only one asked
+		g = NewLoadBalance("test-lb-hedge", opt, fast, slow)
+		g.randFloat = func() float64 { return 0 }
+		_, err = g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, hedges+1, g.hedge.Value())
+
+		// Other opcodes are sent to one resolver at a time
+		g = NewLoadBalance("test-lb-hedge", opt, slow, fast)
+		g.randFloat = func() float64 { return 0 }
+		q.Opcode = dns.OpcodeUpdate
+		start = time.Now()
+		_, err = g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, 500*time.Millisecond, time.Since(start))
+	})
+}
+
+// No more than two resolvers are asked at a time. With randFloat=0, they are
+// picked in the order 0, 2, 1.
+func TestLoadBalanceHedgeOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := delayedResolver(350*time.Millisecond, nil)
+		second := delayedResolver(time.Second, nil)
+		third := new(TestResolver)
+		g := NewLoadBalance("test-lb-hedge-once", LoadBalanceOptions{HedgeDelay: 100 * time.Millisecond}, first, third, second)
+		g.randFloat = func() float64 { return 0 }
+		hedges := g.hedge.Value()
+
+		q := new(dns.Msg)
+		q.SetQuestion("test.com.", dns.TypeA)
+		start := time.Now()
+		_, err := g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, 350*time.Millisecond, time.Since(start))
+
+		time.Sleep(time.Second) // for the second to finish in the bubble
+		require.Equal(t, 0, third.HitCount())
+		require.Equal(t, hedges+1, g.hedge.Value())
+	})
+}
+
+// A resolver that fails is replaced right away, which isn't a hedge. With
+// randFloat=0, they are picked in the order 0, 2, 1.
+func TestLoadBalanceHedgeFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opt := LoadBalanceOptions{HedgeDelay: 100 * time.Millisecond}
+		failing := delayedResolver(10*time.Millisecond, errors.New("failed"))
+		q := new(dns.Msg)
+		q.SetQuestion("test.com.", dns.TypeA)
+
+		// The second fails while the first is still asked, the third answers
+		g := NewLoadBalance("test-lb-hedge-fail", opt, delayedResolver(350*time.Millisecond, nil), new(TestResolver), failing)
+		g.randFloat = func() float64 { return 0 }
+		start := time.Now()
+		_, err := g.Resolve(q, ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, 110*time.Millisecond, time.Since(start))
+		time.Sleep(time.Second) // for the first to finish in the bubble
+
+		// All fail, the first two before the delay. The last failure is returned.
+		last := errors.New("failed last")
+		refused := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			return new(dns.Msg).SetRcode(q, dns.RcodeRefused), nil
+		}}
+		g = NewLoadBalance("test-lb-hedge-fail", opt, failing, delayedResolver(time.Second, last), refused)
+		g.randFloat = func() float64 { return 0 }
+		hedges := g.hedge.Value()
+		start = time.Now()
+		_, err = g.Resolve(q, ClientInfo{})
+		require.ErrorIs(t, err, last)
+		require.Equal(t, 1010*time.Millisecond, time.Since(start))
+		require.Equal(t, hedges, g.hedge.Value())
+
+		// Also if that's from the first one, with no other left to ask
+		g = NewLoadBalance("test-lb-hedge-fail", opt, delayedResolver(500*time.Millisecond, last), failing)
+		g.randFloat = func() float64 { return 0 }
+		start = time.Now()
+		_, err = g.Resolve(q, ClientInfo{})
+		require.ErrorIs(t, err, last)
+		require.Equal(t, 500*time.Millisecond, time.Since(start))
+	})
 }
