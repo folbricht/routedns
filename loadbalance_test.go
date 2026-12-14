@@ -609,30 +609,32 @@ func TestLoadBalanceHedgeFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, a)
 
-		// A SERVFAIL from the second is held back in the same way
-		servfail := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			return new(dns.Msg).SetRcode(q, dns.RcodeServerFailure), nil
-		}}
-		g = NewLoadBalance("test-lb-hedge-fail", opt, delayedResolver(350*time.Millisecond, nil), new(TestResolver), servfail)
-		g.randFloat = func() float64 { return 0 }
-		start = time.Now()
-		a, err = g.Resolve(q, ClientInfo{})
-		require.NoError(t, err)
-		require.Equal(t, dns.RcodeSuccess, a.Rcode)
-		require.Equal(t, 350*time.Millisecond, time.Since(start))
+		// An error response from the second is held back in the same way
+		for _, rcode := range []int{dns.RcodeServerFailure, dns.RcodeFormatError} {
+			second := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+				return new(dns.Msg).SetRcode(q, rcode), nil
+			}}
+			g = NewLoadBalance("test-lb-hedge-fail", opt, delayedResolver(350*time.Millisecond, nil), new(TestResolver), second)
+			g.randFloat = func() float64 { return 0 }
+			start = time.Now()
+			a, err = g.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeSuccess, a.Rcode)
+			require.Equal(t, 350*time.Millisecond, time.Since(start))
 
-		// It's returned if the first fails, and not sent to the third
-		g = NewLoadBalance("test-lb-hedge-fail", opt, refused, new(TestResolver), servfail)
-		g.randFloat = func() float64 { return 0 }
-		a, err = g.Resolve(q, ClientInfo{})
-		require.NoError(t, err)
-		require.Equal(t, dns.RcodeServerFailure, a.Rcode)
+			// It's returned if the first fails, and not sent to the third
+			g = NewLoadBalance("test-lb-hedge-fail", opt, refused, new(TestResolver), second)
+			g.randFloat = func() float64 { return 0 }
+			a, err = g.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, rcode, a.Rcode)
+		}
 
 		// One from the first is returned without waiting for the second
-		servfail.ResolveFunc = func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		servfail := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 			time.Sleep(150 * time.Millisecond)
 			return new(dns.Msg).SetRcode(q, dns.RcodeServerFailure), nil
-		}
+		}}
 		g = NewLoadBalance("test-lb-hedge-fail", opt, servfail, delayedResolver(time.Second, nil))
 		g.randFloat = func() float64 { return 0 }
 		start = time.Now()
