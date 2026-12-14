@@ -184,12 +184,14 @@ func (r *LoadBalance) attempt(idx int, q *dns.Msg, ci ClientInfo, log queryLogge
 // resolveHedged is Resolve for groups with a hedge delay. Resolvers are picked
 // in the same way, but if there's no successful response after the delay, the
 // next one is asked without waiting for the first. That's done once per query,
-// so no more than two resolvers are asked at a time.
+// so no more than two resolvers are asked at a time. An answer is returned as
+// soon as there is one. Any other result is the same as without the delay.
 func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	type result struct {
-		a   *dns.Msg
-		ok  bool
-		err error
+		pick int
+		a    *dns.Msg
+		ok   bool
+		err  error
 	}
 	remaining := make([]int, len(r.resolvers))
 	for i := range remaining {
@@ -197,17 +199,20 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 	}
 	// Buffered since the slower resolver's result is never read.
 	results := make(chan result, len(r.resolvers))
+	picks := 0
 	ask := func() {
 		pos := r.pick(remaining)
 		idx := remaining[pos]
 		remaining[pos] = remaining[len(remaining)-1]
 		remaining = remaining[:len(remaining)-1]
+		pick := picks
+		picks++
 		// Resolvers change the query in place, and the slower one still has
 		// it when Resolve has returned and q belongs to the caller again.
 		q := q.Copy()
 		go func() {
 			a, ok, err := r.attempt(idx, q, ci, logger(r.id, q, ci))
-			results <- result{a, ok, err}
+			results <- result{pick, a, ok, err}
 		}()
 	}
 
@@ -215,47 +220,38 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 	hedge := time.NewTimer(r.opt.HedgeDelay)
 	defer hedge.Stop()
 	var (
-		dropped bool     // a resolver dropped the query, with a nil response
-		failed  *dns.Msg // last response that counts as a failure
-		err     error    // last error
+		done = make([]*result, len(r.resolvers)) // by pick
+		next int                                 // first pick without a result
+		held bool                                // waiting for a resolver picked before a success
 	)
-	for asked := 1; asked > 0; {
+	for next < picks {
 		select {
 		case <-hedge.C:
 			if len(remaining) > 0 {
 				r.hedge.Add(1)
 				ask()
-				asked++
 			}
 		case res := <-results:
-			asked--
-			switch {
-			case res.ok && res.a != nil:
+			if res.ok && res.a != nil && res.a.Rcode != dns.RcodeServerFailure {
 				return res.a, nil
-			case res.ok:
-				// Held back, another resolver may still answer
-				dropped = true
-			case res.err != nil:
-				err = res.err
-			default:
-				failed = res.a
 			}
-			// A dropped query isn't sent to further resolvers
-			if !dropped && len(remaining) > 0 {
+			// A failure, a dropped query or a SERVFAIL counts in the order the
+			// resolvers were picked, so a hedge can't turn an answer the first
+			// resolver may still give into one of these.
+			done[res.pick] = &res
+			for ; next < picks && done[next] != nil; next++ {
+				if done[next].ok {
+					return done[next].a, nil
+				}
+			}
+			// Without the delay the query would end with a success, so no more are asked
+			held = held || res.ok
+			if !held && len(remaining) > 0 {
 				ask()
-				asked++
 			}
 		}
 	}
-	// No resolver answered. A resolver that timed out last shouldn't turn a
-	// dropped query or a response like NXDOMAIN with empty-error into an error.
-	if dropped {
-		return nil, nil
-	}
-	if failed != nil {
-		return failed, nil
-	}
-	return nil, err
+	return done[picks-1].a, done[picks-1].err
 }
 
 func (r *LoadBalance) String() string {
