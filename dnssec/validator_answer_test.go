@@ -309,3 +309,25 @@ func TestValidateAuthority(t *testing.T) {
 	require.ErrorIs(t, env.v.Validate(answer), ErrInsecureDelegation)
 	require.Len(t, answer.Ns, 1)
 }
+
+// TestValidateRejectsOtherRcodes: only NOERROR and NXDOMAIN responses can be
+// valid, even if the records in others are signed.
+func TestValidateRejectsOtherRcodes(t *testing.T) {
+	env := newSignedChildEnv(t)
+	a := env.signed(t, "www.child. 300 IN A 192.0.2.1")
+	nx := env.nsec(t, "child.", "z.child.", dns.TypeNS, dns.TypeSOA)
+	require.NoError(t, env.v.Validate(response("www.child.", dns.TypeA, dns.RcodeSuccess, a, nil)))
+	require.NoError(t, env.v.Validate(response("a.child.", dns.TypeA, dns.RcodeNameError, nil, nx)))
+
+	tests := map[string]*dns.Msg{
+		"SERVFAIL":                 response("www.child.", dns.TypeA, dns.RcodeServerFailure, a, nil),
+		"extended, NOERROR":        response("www.child.", dns.TypeA, dns.RcodeBadVers, a, nil),
+		"extended, NXDOMAIN":       response("www.child.", dns.TypeA, dns.RcodeNameError|1<<4, a, nil),
+		"extended, NXDOMAIN proof": response("a.child.", dns.TypeA, dns.RcodeNameError|1<<4, nil, nx),
+	}
+	for name, answer := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, env.v.Validate(answer), ErrRcode)
+		})
+	}
+}

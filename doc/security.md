@@ -55,7 +55,7 @@ Example config files: [rate-limiter.toml](../cmd/routedns/example-config/rate-li
 
 `type = "dnssec-validator"`
 
-Validates DNSSEC signatures on responses from upstream resolvers. The validator builds a chain of trust from configured root trust anchors down through DS and DNSKEY records to verify RRSIG signatures on the response. If validation fails, a SERVFAIL is returned to the client. Unsigned zones (insecure delegations) pass through without error. Only NOERROR and NXDOMAIN responses are validated.
+Validates DNSSEC signatures on responses from upstream resolvers. The validator builds a chain of trust from configured root trust anchors down through DS and DNSKEY records to verify RRSIG signatures on the response. If validation fails, a SERVFAIL is returned to the client. Unsigned zones (insecure delegations) pass through without error. Only NOERROR and NXDOMAIN responses are validated. Others are passed through, except those with an EDNS0 extended RCODE like BADVERS that have NOERROR or NXDOMAIN in the header. They fail validation.
 
 Responses with signatures can be too large for plain DNS over UDP, and truncated ones fail validation. When using such an upstream resolver, [retry truncated responses](caching.md#retrying-truncated-responses) over TCP.
 

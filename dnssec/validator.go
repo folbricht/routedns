@@ -21,6 +21,7 @@ var (
 	ErrSignerOutOfBailiwick = errors.New("dnssec: RRSIG signer name out of bailiwick")
 	ErrDenialOfExistence    = errors.New("dnssec: denial of existence not proven")
 	ErrLimitExceeded        = errors.New("dnssec: too much work to validate response")
+	ErrRcode                = errors.New("dnssec: response code can't be validated")
 )
 
 // Limits on the work done for a single response. A malicious zone can make it
@@ -137,9 +138,15 @@ func (v *validation) spendCryptoOp() error {
 // the response is from a provably unsigned zone and the rest is valid. Otherwise,
 // the TTLs in a valid response are limited to what the signatures allow, and
 // records that aren't authenticated are removed from the authority section.
+// Only NOERROR and NXDOMAIN responses can be valid.
 func (v *Validator) Validate(answer *dns.Msg) error {
 	if len(answer.Question) == 0 {
 		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
+	}
+	// This includes the extended RCODE, the one in the header can still be
+	// NOERROR or NXDOMAIN.
+	if answer.Rcode != dns.RcodeSuccess && answer.Rcode != dns.RcodeNameError {
+		return fmt.Errorf("%w: %d", ErrRcode, answer.Rcode)
 	}
 	qtype := answer.Question[0].Qtype
 	val := v.newValidation(answer.Ns)
