@@ -140,8 +140,10 @@ func (r *DNSSECValidator) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Only validate successful responses. RRSIGs aren't signed themselves, so
 	// responses to queries for them can't be validated, and neither can those
-	// in other classes like CHAOS.
-	if (answer.Rcode != dns.RcodeSuccess && answer.Rcode != dns.RcodeNameError) ||
+	// in other classes like CHAOS. Only look at the RCODE in the header, since
+	// some clients ignore the extended bits from the OPT record.
+	rcode := answer.Rcode & 0xF
+	if (rcode != dns.RcodeSuccess && rcode != dns.RcodeNameError) ||
 		qtype == dns.TypeRRSIG || q.Question[0].Qclass != dns.ClassINET {
 		stripDNSSEC(answer, clientSetDo, clientHadEdns0, qtype)
 		return answer, nil

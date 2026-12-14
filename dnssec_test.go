@@ -356,3 +356,55 @@ func TestDNSSECValidatorOtherClass(t *testing.T) {
 	require.Equal(t, []dns.RR{txt}, a.Answer)
 	require.False(t, a.AuthenticatedData)
 }
+
+// Responses with NOERROR or NXDOMAIN in the header must not get past the
+// validator by having an extended RCODE.
+func TestDNSSECValidatorExtendedRcode(t *testing.T) {
+	tests := map[string]struct {
+		rcode  int // Header and extended RCODE
+		opt    DNSSECValidatorOptions
+		expect int
+	}{
+		"NOERROR in header":           {dns.RcodeBadVers, DNSSECValidatorOptions{}, dns.RcodeServerFailure},
+		"NXDOMAIN in header":          {dns.RcodeNameError | 1<<4, DNSSECValidatorOptions{}, dns.RcodeServerFailure},
+		"NOERROR in header, log-only": {dns.RcodeBadVers, DNSSECValidatorOptions{LogOnly: true}, dns.RcodeBadVers},
+		"failure in header":           {dns.RcodeBadCookie, DNSSECValidatorOptions{}, dns.RcodeBadCookie},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					a := new(dns.Msg)
+					a.SetReply(q)
+					if q.Question[0].Qtype == dns.TypeA {
+						rr, _ := dns.NewRR("example.com. 300 IN A 192.0.2.66")
+						a.Answer = []dns.RR{rr}
+
+						// Clients don't agree on which OPT record to read
+						a.SetEdns0(4096, true)
+						a.SetEdns0(4096, true)
+						a.Rcode = test.rcode
+					}
+
+					// Split the RCODE between header and OPT, like on the wire
+					b, err := a.Pack()
+					require.NoError(t, err)
+					a = new(dns.Msg)
+					require.NoError(t, a.Unpack(b))
+					return a, nil
+				},
+			}
+			v, err := NewDNSSECValidator("test", upstream, test.opt)
+			require.NoError(t, err)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			q.SetEdns0(1232, false)
+			a, err := v.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.expect, a.Rcode)
+			require.Equal(t, test.expect == dns.RcodeServerFailure, len(a.Answer) == 0)
+			require.False(t, a.AuthenticatedData)
+		})
+	}
+}
