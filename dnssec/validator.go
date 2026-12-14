@@ -132,13 +132,14 @@ func (v *validation) spendCryptoOp() error {
 }
 
 // Validate checks the DNSSEC signatures in a DNS response message.
-// It groups the answer section into RRsets and validates each of them against
-// a chain of trust. If they don't answer the question, the response must also
-// prove that there is no answer. Returns ErrInsecureDelegation if any part of
-// the response is from a provably unsigned zone and the rest is valid. Otherwise,
-// the TTLs in a valid response are limited to what the signatures allow, and
-// records that aren't authenticated are removed from the authority section.
-// Only NOERROR and NXDOMAIN responses can be valid.
+// It groups the answer section into RRsets and validates those that answer the
+// question, including aliases, against a chain of trust. If there are none, the
+// response must prove that there is no answer. Other records in the answer section
+// are ignored, and removed unless validation fails. Returns ErrInsecureDelegation
+// if any part of the response is from a provably unsigned zone and the rest is
+// valid. Otherwise, the TTLs in a valid response are limited to what the signatures
+// allow, and records that aren't authenticated are removed from the authority
+// section. Only NOERROR and NXDOMAIN responses can be valid.
 func (v *Validator) Validate(answer *dns.Msg) error {
 	if len(answer.Question) == 0 {
 		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
@@ -151,13 +152,13 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 	qtype := answer.Question[0].Qtype
 	val := v.newValidation(answer.Ns)
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
-	name, answered, synthesized := v.followAliases(rrsets, answer.Question[0].Name, qtype)
+	name, answered, related, synthesized := v.followAliases(rrsets, answer.Question[0].Name, qtype)
 
 	// An insecure RRset must not hide a bogus one, so look at all of them
 	// before reporting it.
 	var insecure error
 	for key, rrset := range rrsets {
-		if synthesized[key] {
+		if synthesized[key] || !related[key] {
 			continue
 		}
 		err := val.validateAnswerRRset(key, rrset, sigs[key])
@@ -173,10 +174,23 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 			return err
 		}
 	}
+	answer.Answer = removeUnrelated(answer.Answer, related)
 	if insecure == nil {
 		answer.Ns = val.authenticatedNs()
 	}
 	return insecure
+}
+
+// removeUnrelated returns the records in the related RRsets and their signatures.
+// Clients that don't look at the names would take the others for an answer too.
+func removeUnrelated(answer []dns.RR, related map[rrsetKey]bool) []dns.RR {
+	var out []dns.RR
+	for _, rr := range answer {
+		if related[keyOf(rr)] {
+			out = append(out, rr)
+		}
+	}
+	return out
 }
 
 // nsSigners returns the names of the zones that signed the RRsets in the
@@ -208,10 +222,12 @@ func (v *validation) authenticatedNs() []dns.RR {
 
 // followAliases follows the CNAME and DNAME records in an answer, starting at
 // qname. It returns the name at the end of the chain and whether there are
-// records of type qtype for it, as well as the CNAMEs that were synthesized
-// from a DNAME. Those aren't signed (RFC 6672 §5.3.1), the DNAME is.
-func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (name string, answered bool, synthesized map[rrsetKey]bool) {
+// records of type qtype for it, as well as the RRsets in the chain including
+// the answer, and the CNAMEs that were synthesized from a DNAME. Those aren't
+// signed (RFC 6672 §5.3.1), the DNAME is.
+func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (name string, answered bool, related, synthesized map[rrsetKey]bool) {
 	name = dns.CanonicalName(qname)
+	related = make(map[rrsetKey]bool)
 	synthesized = make(map[rrsetKey]bool)
 
 	// Bounded by the number of RRsets in case the aliases form a loop
@@ -222,35 +238,45 @@ func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qt
 		if len(cname) > 0 {
 			target = dns.CanonicalName(cname[0].(*dns.CNAME).Target)
 		}
-		if t, ok := v.dnameTarget(rrsets, name); ok {
+		if dnameKey, t, ok := v.dnameTarget(rrsets, name); ok {
 			if len(cname) == 1 && target == t {
 				synthesized[cnameKey] = true
 			}
+			related[dnameKey] = true
 			target = t
 		}
 		if hasRRset(rrsets, name, qtype) {
-			return name, true, synthesized
+			for key := range rrsets {
+				if key.name == name && (key.rrtype == qtype || qtype == dns.TypeANY) {
+					related[key] = true
+				}
+			}
+			return name, true, related, synthesized
 		}
 		if target == "" {
 			break
 		}
+		if len(cname) > 0 {
+			related[cnameKey] = true
+		}
 		name = target
 	}
-	return name, false, synthesized
+	return name, false, related, synthesized
 }
 
-// dnameTarget returns the name that a DNAME above name, if there is one in
-// rrsets, redirects it to. Those above the closest trust anchor don't apply.
-func (v *Validator) dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (string, bool) {
+// dnameTarget returns the key of the DNAME above name, if there is one in
+// rrsets, and the name it redirects to. Those above the closest trust anchor
+// don't apply to name.
+func (v *Validator) dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (rrsetKey, string, bool) {
 	top := max(dns.CountLabel(v.closestAnchor(name, false)), 1)
 	for n := dns.CountLabel(name) - 1; n >= top; n-- {
-		owner := lastNLabels(name, n)
-		if dname := rrsets[rrsetKey{name: owner, rrtype: dns.TypeDNAME}]; len(dname) > 0 {
-			target := strings.TrimSuffix(name, owner) + dname[0].(*dns.DNAME).Target
-			return dns.CanonicalName(target), true
+		key := rrsetKey{name: lastNLabels(name, n), rrtype: dns.TypeDNAME}
+		if dname := rrsets[key]; len(dname) > 0 {
+			target := strings.TrimSuffix(name, key.name) + dname[0].(*dns.DNAME).Target
+			return key, dns.CanonicalName(target), true
 		}
 	}
-	return "", false
+	return rrsetKey{}, "", false
 }
 
 func hasRRset(rrsets map[rrsetKey][]dns.RR, name string, rrtype uint16) bool {
