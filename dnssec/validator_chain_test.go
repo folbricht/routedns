@@ -3,6 +3,7 @@ package dnssec
 import (
 	"crypto"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -933,4 +934,93 @@ func TestFindZoneTrustAnchor(t *testing.T) {
 	env.v.ks = newKeystore(env.v.now)
 	require.NoError(t, env.v.Validate(signed))
 	require.ErrorIs(t, env.v.Validate(response("child.", dns.TypeA, dns.RcodeSuccess, env.signed(t, "child. 300 IN A 192.0.2.1"), nil)), ErrNoTrustAnchor)
+}
+
+// TestValidateRejectsSignerAboveTrustAnchor: zones above a trust anchor can't
+// sign, deny or redirect the names at or below it, except for the DS and NSEC at
+// the name of the anchor. They also don't make them insecure.
+func TestValidateRejectsSignerAboveTrustAnchor(t *testing.T) {
+	env := newSignedChildEnv(t)
+	anchor := func(zone string) (*dns.DS, *dns.DNSKEY, crypto.Signer) {
+		key, priv := genKey(t, zone, 257)
+		env.answer[rrsetKey{zone, dns.TypeDNSKEY}] = []dns.RR{key, signRRset(t, key, priv, env.now, []dns.RR{key})}
+		ds := key.ToDS(dns.SHA256)
+		env.v.SetAnchor(zone, ds.KeyTag, ds.Algorithm, ds.DigestType, ds.Digest)
+		return ds, key, priv
+	}
+	signedBy := func(key *dns.DNSKEY, priv crypto.Signer, rrset ...dns.RR) []dns.RR {
+		return append(rrset, signRRset(t, key, priv, env.now, rrset))
+	}
+
+	// Anchor below an unsigned zone, where a signature by any key would do
+	unsignedDS, key, priv := anchor("corp.unsigned.")
+	other, otherPriv := genKey(t, "unsigned.", 257)
+	for _, qname := range []string{"corp.unsigned.", "www.corp.unsigned."} {
+		a := unsignedRR(t, qname+" 300 IN A 192.0.2.1")
+		require.NoError(t, env.v.Validate(response(qname, dns.TypeA, dns.RcodeSuccess, signedBy(key, priv, a), nil)))
+		require.ErrorIs(t, env.v.Validate(response(qname, dns.TypeA, dns.RcodeSuccess, signedBy(other, otherPriv, a), nil)), ErrSignerOutOfBailiwick)
+	}
+	nsec, sig := signNSEC(t, other, otherPriv, env.now, "corp.unsigned.", "d.unsigned.", []uint16{dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC})
+	for _, answer := range []*dns.Msg{
+		response("corp.unsigned.", dns.TypeDS, dns.RcodeSuccess, signedBy(other, otherPriv, unsignedDS), nil),
+		response("corp.unsigned.", dns.TypeNSEC, dns.RcodeSuccess, []dns.RR{nsec, sig}, nil),
+		response("corp.unsigned.", dns.TypeDS, dns.RcodeSuccess, nil, []dns.RR{nsec, sig}),
+	} {
+		err := env.v.Validate(answer)
+		require.Error(t, err, answer.Question[0].String())
+		require.NotErrorIs(t, err, ErrInsecureDelegation, answer.Question[0].String())
+	}
+
+	// A DNAME of the unsigned zone, with and without the CNAME made from it
+	redirect := []dns.RR{
+		unsignedRR(t, "unsigned. 300 IN DNAME other.unsigned."),
+		unsignedRR(t, "www.corp.unsigned. 300 IN CNAME www.corp.other.unsigned."),
+		unsignedRR(t, "www.corp.other.unsigned. 300 IN A 192.0.2.1"),
+	}
+	for _, answer := range [][]dns.RR{redirect, {redirect[0], redirect[2]}} {
+		err := env.v.Validate(response("www.corp.unsigned.", dns.TypeA, dns.RcodeSuccess, answer, nil))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrInsecureDelegation)
+	}
+
+	// Anchor below a signed zone in which the name doesn't exist
+	ds, key, priv := anchor("corp.child.")
+	for _, qname := range []string{"corp.child.", "www.corp.child."} {
+		a := unsignedRR(t, qname+" 300 IN A 192.0.2.1")
+		require.NoError(t, env.v.Validate(response(qname, dns.TypeA, dns.RcodeSuccess, signedBy(key, priv, a), nil)))
+		require.ErrorIs(t, env.v.Validate(response(qname, dns.TypeA, dns.RcodeSuccess, env.signed(t, a.String()), nil)), ErrSignerOutOfBailiwick)
+
+		wildcard := rename(env.signed(t, "*.child. 300 IN A 192.0.2.1"), qname)
+		noCloserMatch := env.nsec(t, "child.", "d.child.", dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC)
+		require.ErrorIs(t, env.v.Validate(response(qname, dns.TypeA, dns.RcodeSuccess, wildcard, noCloserMatch)), ErrSignerOutOfBailiwick)
+	}
+	nxdomain := env.nsec(t, "child.", "d.child.", dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC)
+	require.ErrorIs(t, env.v.Validate(response("corp.child.", dns.TypeA, dns.RcodeNameError, nil, nxdomain)), ErrDenialOfExistence)
+	optOut := signNSEC3Chain(t, env.childZSK, env.childZSKpriv, env.now, "child.", []string{"child."},
+		map[string][]uint16{"child.": {dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeDNSKEY}})
+	optOut[0].(*dns.NSEC3).Flags = 1
+	optOut[1] = signRRset(t, env.childZSK, env.childZSKpriv, env.now, optOut[:1])
+	require.ErrorIs(t, env.v.Validate(response("corp.child.", dns.TypeA, dns.RcodeNameError, nil, optOut)), ErrDenialOfExistence)
+
+	// A DNAME of the signed zone above is ignored too, one at the anchor works
+	redirect = slices.Concat(
+		env.signed(t, "child. 300 IN DNAME other.child."),
+		env.signed(t, "www.corp.other.child. 300 IN A 192.0.2.1"),
+		[]dns.RR{unsignedRR(t, "www.corp.child. 300 IN CNAME www.corp.other.child.")},
+	)
+	require.Error(t, env.v.Validate(response("www.corp.child.", dns.TypeA, dns.RcodeSuccess, redirect, nil)))
+	redirect = slices.Concat(
+		signedBy(key, priv, unsignedRR(t, "corp.child. 300 IN DNAME other.child.")),
+		env.signed(t, "www.other.child. 300 IN A 192.0.2.1"),
+		[]dns.RR{unsignedRR(t, "www.corp.child. 300 IN CNAME www.other.child.")},
+	)
+	require.NoError(t, env.v.Validate(response("www.corp.child.", dns.TypeA, dns.RcodeSuccess, redirect, nil)))
+
+	// What the parent has at the zone cut, and the names that are its own
+	require.NoError(t, env.v.Validate(response("corp.child.", dns.TypeDS, dns.RcodeSuccess, env.signed(t, ds.String()), nil)))
+	delegation := env.nsec(t, "corp.child.", "d.child.", dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC)
+	require.NoError(t, env.v.Validate(response("corp.child.", dns.TypeDS, dns.RcodeSuccess, nil, delegation)))
+	require.NoError(t, env.v.Validate(response("corq.child.", dns.TypeA, dns.RcodeNameError, nil,
+		slices.Concat(delegation, env.nsec(t, "child.", "corp.child.", dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC)))))
+	require.Error(t, env.v.Validate(response("corp.child.", dns.TypeA, dns.RcodeSuccess, nil, delegation)))
 }

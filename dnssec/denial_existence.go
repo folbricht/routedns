@@ -58,11 +58,12 @@ type denialRecords struct {
 // so are those that can't be used to deny qname/qtype. The records are grouped by
 // the zone that signed them since a proof can't combine records from different
 // zones. For example, the NSEC3 records of a parent cover the hashes of names that
-// exist in a child.
+// exist in a child. Zones above the closest trust anchor can only deny its DS.
 func (v *validation) denialRecords(qname string, qtype uint16) map[string]denialRecords {
+	anchor := v.closestAnchor(qname, qtype == dns.TypeDS)
 	zones := make(map[string]denialRecords)
 	for key, zone := range v.nsSigners() {
-		if !dns.IsSubDomain(zone, qname) {
+		if !dns.IsSubDomain(zone, qname) || !dns.IsSubDomain(anchor, zone) {
 			continue
 		}
 		records := zones[zone]
