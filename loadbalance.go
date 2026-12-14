@@ -214,7 +214,11 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 	ask()
 	hedge := time.NewTimer(r.opt.HedgeDelay)
 	defer hedge.Stop()
-	var res result
+	var (
+		dropped bool     // a resolver dropped the query, with a nil response
+		failed  *dns.Msg // last response that counts as a failure
+		err     error    // last error
+	)
 	for asked := 1; asked > 0; {
 		select {
 		case <-hedge.C:
@@ -223,19 +227,35 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 				ask()
 				asked++
 			}
-		case res = <-results:
+		case res := <-results:
 			asked--
-			if res.ok {
+			switch {
+			case res.ok && res.a != nil:
 				return res.a, nil
+			case res.ok:
+				// Held back, another resolver may still answer
+				dropped = true
+			case res.err != nil:
+				err = res.err
+			default:
+				failed = res.a
 			}
-			if len(remaining) > 0 {
+			// A dropped query isn't sent to further resolvers
+			if !dropped && len(remaining) > 0 {
 				ask()
 				asked++
 			}
 		}
 	}
-	// All failed. Return the last failure to arrive, like the Fastest group.
-	return res.a, res.err
+	// No resolver answered. A resolver that timed out last shouldn't turn a
+	// dropped query or a response like NXDOMAIN with empty-error into an error.
+	if dropped {
+		return nil, nil
+	}
+	if failed != nil {
+		return failed, nil
+	}
+	return nil, err
 }
 
 func (r *LoadBalance) String() string {
