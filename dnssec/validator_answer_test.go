@@ -85,8 +85,8 @@ func TestValidateInsecureDoesNotHideBogus(t *testing.T) {
 	env := newSignedChildEnv(t)
 	for range 20 {
 		answer := response("www.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{
-			unsignedRR(t, "www.child. 300 IN A 192.0.2.66"),
-			unsignedRR(t, "a.unsigned. 300 IN A 192.0.2.66"),
+			unsignedRR(t, "www.child. 300 IN CNAME a.unsigned."),
+			unsignedRR(t, "a.unsigned. 300 IN CNAME b.unsigned."),
 			unsignedRR(t, "b.unsigned. 300 IN A 192.0.2.66"),
 		}, nil)
 		err := env.v.Validate(answer)
@@ -330,4 +330,54 @@ func TestValidateRejectsOtherRcodes(t *testing.T) {
 			require.ErrorIs(t, env.v.Validate(answer), ErrRcode)
 		})
 	}
+}
+
+// TestValidateRemovesUnrelatedRecords: records that don't answer the question
+// are removed and don't affect the result, whether they're signed or not.
+func TestValidateRemovesUnrelatedRecords(t *testing.T) {
+	env := newSignedChildEnv(t)
+	a := env.signed(t, "www.child. 300 IN A 192.0.2.1")
+	txt := env.signed(t, "www.child. 300 IN TXT \"text\"")
+	cname := env.signed(t, "alias.child. 300 IN CNAME www.child.")
+	dname := env.signed(t, "d.child. 300 IN DNAME child.")
+	synthesized := unsignedRR(t, "www.d.child. 300 IN CNAME www.child.")
+	noAAAA := env.nsec(t, "www.child.", "x.child.", dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC)
+
+	for name, unrelated := range map[string][]dns.RR{
+		"signed":   env.signed(t, "evil.child. 300 IN A 192.0.2.66"),
+		"unsigned": {unsignedRR(t, "www.unsigned. 300 IN A 192.0.2.66")},
+		"bogus":    {unsignedRR(t, "evil.child. 300 IN A 192.0.2.66")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, test := range []struct {
+				qname  string
+				qtype  uint16
+				answer []dns.RR
+				ns     []dns.RR
+			}{
+				{"www.child.", dns.TypeA, a, nil},
+				{"www.child.", dns.TypeANY, slices.Concat(a, txt), nil},
+				{"alias.child.", dns.TypeA, slices.Concat(cname, a), nil},
+				{"alias.child.", dns.TypeAAAA, cname, noAAAA},
+				{"www.d.child.", dns.TypeA, slices.Concat(dname, []dns.RR{synthesized}, a), nil},
+				{"www.d.child.", dns.TypeCNAME, append(slices.Clone(dname), synthesized), nil},
+				{"www.child.", dns.TypeAAAA, nil, noAAAA},
+			} {
+				msg := response(test.qname, test.qtype, dns.RcodeSuccess, slices.Concat(unrelated, test.answer, unrelated), test.ns)
+				require.NoError(t, env.v.Validate(msg), "%s/%s", test.qname, dns.TypeToString[test.qtype])
+				require.ElementsMatch(t, test.answer, msg.Answer, "%s/%s", test.qname, dns.TypeToString[test.qtype])
+			}
+		})
+	}
+
+	// Other types at the name of the answer go as well
+	msg := response("alias.child.", dns.TypeA, dns.RcodeSuccess, slices.Concat(cname, a, txt), nil)
+	require.NoError(t, env.v.Validate(msg))
+	require.Equal(t, slices.Concat(cname, a), msg.Answer)
+
+	// Nothing is removed if validation fails
+	bogus := []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.66"), unsignedRR(t, "evil.child. 300 IN A 192.0.2.66")}
+	msg = response("www.child.", dns.TypeA, dns.RcodeSuccess, bogus, nil)
+	require.Error(t, env.v.Validate(msg))
+	require.Len(t, msg.Answer, 2)
 }
