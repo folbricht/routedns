@@ -19,10 +19,15 @@ type Socks5Dialer struct {
 }
 
 type Socks5DialerOptions struct {
-	Username    string
-	Password    string
-	UDPTimeout  time.Duration
-	TCPTimeout  time.Duration
+	Username   string
+	Password   string
+	UDPTimeout time.Duration
+
+	// Limit on the time to connect to the proxy and to set up the request. It's
+	// also how long the TCP connection can be used for, so it's only meant for
+	// UDP, where nothing is sent on that connection afterwards.
+	TCPTimeout time.Duration
+
 	LocalAddr   net.IP
 	LocalAddrV4 net.IP
 	LocalAddrV6 net.IP
@@ -70,7 +75,9 @@ func NewSocks5Dialer(addr string, opt Socks5DialerOptions) *Socks5Dialer {
 		client.DialUDP = func(network, laddr, raddr string) (net.Conn, error) {
 			return dialXSocket(path, network, raddr, sockOpts, socks5LocalIP(laddr), opt.UDPTimeout)
 		}
-	case opt.SocketOptions.active():
+	case opt.SocketOptions.active() || opt.TCPTimeout > 0:
+		// The package's own dialers don't limit how long connecting takes.
+		//
 		// Apply socket options (fwmark, bind-if) when creating the sockets
 		// reaching the proxy. They must be set before connect for
 		// SO_BINDTODEVICE to affect routing, and post-connect application

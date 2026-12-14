@@ -85,6 +85,18 @@ func refused(q *dns.Msg) *dns.Msg {
 	return responseWithCode(q, dns.RcodeRefused)
 }
 
+// Returns a BADVERS answer for a query that uses an EDNS version other than 0, nil for all others.
+func badEDNSVersion(q *dns.Msg) *dns.Msg {
+	for _, rr := range q.Extra {
+		if opt, ok := rr.(*dns.OPT); ok && opt.Version() != 0 {
+			a := responseWithCode(q, dns.RcodeBadVers)
+			a.SetEdns0(dns.MinMsgSize, false)
+			return a
+		}
+	}
+	return nil
+}
+
 // Build a response for a query with the given response code.
 func responseWithCode(q *dns.Msg, rcode int) *dns.Msg {
 	a := new(dns.Msg)

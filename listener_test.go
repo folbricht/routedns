@@ -381,3 +381,26 @@ func getUDPLnAddress() (string, error) {
 	defer l.Close()
 	return l.LocalAddr().String(), nil
 }
+
+// Queries with an unsupported EDNS version are answered by the listener.
+func TestListenerEDNSVersion(t *testing.T) {
+	for _, protocol := range append(plainProtocols, tlsProtocols...) {
+		t.Run(protocol, func(t *testing.T) {
+			upstream := new(TestResolver)
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+			hits := upstream.HitCount()
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			q.SetEdns0(4096, false)
+			q.IsEdns0().SetVersion(1)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeBadVers, a.Rcode)
+			require.NotNil(t, a.IsEdns0())
+			require.EqualValues(t, 0, a.IsEdns0().Version())
+			require.Equal(t, hits, upstream.HitCount())
+		})
+	}
+}

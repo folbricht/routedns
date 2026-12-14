@@ -230,12 +230,18 @@ func socks5DialerFromConfig(cfg resolver, netns *rdns.NetNS, sockOpts rdns.Socke
 	if cfg.Socks5Address == "" {
 		return nil
 	}
+	// Every UDP query makes its own connection to the proxy, don't let them pile
+	// up if it stalls. The limit would also end established TCP connections.
+	var tcpTimeout time.Duration
+	if cfg.Protocol == "udp" {
+		tcpTimeout = 5 * time.Second
+	}
 	r := rdns.NewSocks5Dialer(
 		cfg.Socks5Address,
 		rdns.Socks5DialerOptions{
 			Username:      cfg.Socks5Username,
 			Password:      cfg.Socks5Password,
-			TCPTimeout:    0,
+			TCPTimeout:    tcpTimeout,
 			UDPTimeout:    5 * time.Second,
 			ResolveLocal:  cfg.Socks5ResolveLocal,
 			LocalAddr:     net.ParseIP(cfg.LocalAddr),

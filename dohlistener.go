@@ -363,7 +363,7 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 	a := new(dns.Msg)
 	if isAllowed(s.opt.AllowedNet, ci.SourceIP) {
 		log.Debug("forwarding query to resolver", "resolver", s.r.String())
-		a, err = s.r.Resolve(q, ci)
+		a, err = resolveClientQuery(s.r, q, ci)
 		if err != nil {
 			log.Warn("failed to resolve", "error", err)
 			a = new(dns.Msg)

@@ -262,7 +262,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	}
 
 	// Resolve the query using the next hop
-	a, err := s.r.Resolve(q, ci)
+	a, err := resolveClientQuery(s.r, q, ci)
 	if err != nil {
 		log.Warn("failed to resolve", "error", err)
 		a = new(dns.Msg)

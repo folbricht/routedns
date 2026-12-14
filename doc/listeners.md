@@ -8,6 +8,8 @@ Listeners are query receivers that form the start of a query pipeline. Queries r
 
 While nothing in the configuration references a listener (since it's the first element in a pipeline), it still requires a name that is defined like so `[listeners.NAME]`.
 
+Listeners respond to queries with an EDNS version other than 0 with `BADVERS`, they aren't passed on.
+
 Common options for all listeners:
 
 - `address` - Listen address.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -213,4 +214,16 @@ func TestSocks5LocalIP(t *testing.T) {
 		require.NotNil(t, got, "socks5LocalIP(%q)", tc.in)
 		assert.True(t, got.Equal(net.ParseIP(tc.want)), "socks5LocalIP(%q) = %v, want %s", tc.in, got, tc.want)
 	}
+}
+
+// A proxy that doesn't respond must not hold up a connection attempt forever.
+func TestSocks5DialerTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // never accepts
+	require.NoError(t, err)
+	defer ln.Close()
+	d := NewSocks5Dialer(ln.Addr().String(), Socks5DialerOptions{TCPTimeout: time.Second})
+	start := time.Now()
+	_, err = d.Dial("udp", "192.0.2.1:53")
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	require.Less(t, time.Since(start), 3*time.Second)
 }

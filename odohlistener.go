@@ -255,7 +255,7 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	log.Debug("received query")
 
-	a, err := s.r.Resolve(q, ci)
+	a, err := resolveClientQuery(s.r, q, ci)
 	if err != nil {
 		metrics.err.Add("resolve", 1)
 		log.Warn("failed to resolve", "error", err)

@@ -120,7 +120,7 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 		a := new(dns.Msg)
 		if isAllowed(allowedNet, ci.SourceIP) {
 			log.Debug("forwarding query to resolver", "resolver", r.String())
-			a, err = r.Resolve(req, ci)
+			a, err = resolveClientQuery(r, req, ci)
 			if err != nil {
 				metrics.err.Add("resolve", 1)
 				log.Warn("failed to resolve", "error", err)

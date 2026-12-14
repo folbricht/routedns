@@ -16,8 +16,13 @@ type DNSClient struct {
 	id       string
 	endpoint string
 	net      string
-	pipeline *Pipeline // Pipeline also provides operation metrics.
+	upstream upstreamClient
 	opt      DNSClientOptions
+}
+
+// upstreamClient exchanges queries with an upstream. It also provides operation metrics.
+type upstreamClient interface {
+	Resolve(q *dns.Msg) (*dns.Msg, error)
 }
 
 type Dialer interface {
@@ -37,7 +42,8 @@ type DNSClientOptions struct {
 	QueryTimeout time.Duration
 
 	// IdleTimeout is how long an upstream connection is kept without any
-	// traffic before it is torn down. Zero applies the default.
+	// traffic before it is torn down. Zero applies the default. Not used with
+	// UDP, which doesn't keep connections.
 	IdleTimeout time.Duration
 
 	// Optional dialer, e.g. proxy
@@ -52,8 +58,9 @@ type DNSClientOptions struct {
 
 var _ Resolver = &DNSClient{}
 
-// NewDNSClient returns a new instance of DNSClient which is a plain DNS resolver
-// that supports pipelining over a single connection.
+// NewDNSClient returns a new instance of DNSClient which is a plain DNS resolver.
+// TCP queries are pipelined over a single connection, UDP queries each use their
+// own socket.
 func NewDNSClient(id, endpoint, network string, opt DNSClientOptions) (*DNSClient, error) {
 	if err := validEndpoint(endpoint); err != nil {
 		return nil, err
@@ -69,11 +76,19 @@ func NewDNSClient(id, endpoint, network string, opt DNSClientOptions) (*DNSClien
 		NetNS:         opt.NetNS,
 		SocketOptions: opt.SocketOptions,
 	}
+	var upstream upstreamClient
+	if network == "udp" {
+		// With a custom dialer, names are looked up by the proxy
+		e := &udpEndpoint{address: endpoint, noLookup: opt.Dialer != nil}
+		upstream = newUDPClient(id, e, client, opt.QueryTimeout)
+	} else {
+		upstream = NewPipeline(id, endpoint, client, opt.QueryTimeout, opt.IdleTimeout)
+	}
 	return &DNSClient{
 		id:       id,
 		net:      network,
 		endpoint: endpoint,
-		pipeline: NewPipeline(id, endpoint, client, opt.QueryTimeout, opt.IdleTimeout),
+		upstream: upstream,
 		opt:      opt,
 	}, nil
 }
@@ -92,7 +107,7 @@ func (d *DNSClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Remove padding before sending over the wire in plain
 	stripPadding(q)
-	return d.pipeline.Resolve(q)
+	return d.upstream.Resolve(q)
 }
 
 func (d *DNSClient) String() string {

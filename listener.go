@@ -4,6 +4,8 @@ import (
 	"expvar"
 	"fmt"
 	"net"
+
+	"github.com/miekg/dns"
 )
 
 // Listener is an interface for a DNS listener.
@@ -59,4 +61,13 @@ func newListenerMetrics(base string, id string) *listenerMetrics {
 		err:         getVarMap(base, id, "error"),
 		maxQueueLen: getVarInt(base, id, "maxqueue"),
 	}
+}
+
+// resolveClientQuery passes a query received by a listener on to a resolver. Queries with an
+// unsupported EDNS version are answered here (RFC 6891 6.1.3).
+func resolveClientQuery(r Resolver, q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+	if a := badEDNSVersion(q); a != nil {
+		return a, nil
+	}
+	return r.Resolve(q, ci)
 }

@@ -23,8 +23,8 @@ Resolvers are defined in the configuration like so `[resolvers.NAME]` and have t
 - `local-address-v4` - IPv4 address of the local interface to use when connecting to IPv4 targets. Takes priority over `local-address` for IPv4 connections.
 - `local-address-v6` - IPv6 address of the local interface to use when connecting to IPv6 targets. Takes priority over `local-address` for IPv6 connections. The address must be unbracketed (e.g. `fd00::1`, not `[fd00::1]`).
 - `edns0-udp-size` - If set, modifies the EDNS0 UDP size option in all queries sent upstream. Only meaningful when using UDP or DTLS resolvers. Upstream resolvers may not respect this value and apply their own limits.
-- `query-timeout` - Sets the query timeout to allow. In seconds. Setting up a connection has fixed limits of its own. A TCP connection attempt of a `tcp`, `dot`, `doh` or `odoh` resolver ends after 5 seconds; for a `doh` or `odoh` address given by name without `bootstrap-address`, that covers the name lookup and all of the name's addresses together. The TLS handshake of `doh` and `odoh` ends after 10 seconds. Through a SOCKS5 proxy the connection attempt is not limited. Neither limit applies with `transport = "quic"`.
-- `idle-timeout` - How long an idle upstream connection is kept open before being torn down, in seconds. Applies to all protocols. If not set, each protocol uses its own default, see [Idle Connection Timeout](#idle-connection-timeout).
+- `query-timeout` - Sets the query timeout to allow. In seconds. Setting up a connection has fixed limits of its own. A TCP connection attempt of a `tcp`, `dot`, `doh` or `odoh` resolver ends after 5 seconds; for a `doh` or `odoh` address given by name without `bootstrap-address`, that covers the name lookup and all of the name's addresses together. The TLS handshake of `doh` and `odoh` ends after 10 seconds. Through a SOCKS5 proxy the connection attempt is only limited for `udp` resolvers, to 5 seconds. Neither limit applies with `transport = "quic"`.
+- `idle-timeout` - How long an idle upstream connection is kept open before being torn down, in seconds. Applies to all protocols except `udp`. If not set, each protocol uses its own default, see [Idle Connection Timeout](#idle-connection-timeout).
 - `netns` - Linux network namespace for outbound connections. Can be a name (looked up in `/var/run/netns/`) or an absolute path (e.g. `/proc/PID/ns/net`). Optional, Linux only. See [Network Namespace Support](#network-namespace-support).
 - `xsocket` - Path to an `xsocket-server` Unix socket. Outbound connections are made through a socket created in that server's network namespace without requiring `CAP_SYS_ADMIN`. Mutually exclusive with `netns`. For SOCKS5-proxied resolvers it is the connection to the proxy that is made in the target namespace. Optional, Linux only. See [Network Namespace Support](#network-namespace-support).
 - `fwmark` - Linux firewall mark (`SO_MARK`) to set on outbound connections. Used for netfilter matching and policy routing. Optional, Linux only, integer. See [Firewall Mark and Interface Binding](#firewall-mark-and-interface-binding).
@@ -92,13 +92,15 @@ bootstrap-address = "8.8.8.8"
 
 Plain, un-encrypted DNS protocol clients for UDP or TCP. Note that UDP responses can be truncated so it is common to use it in combination with a [truncate-retry](caching.md#retrying-truncated-responses) group to define a fallback.
 
+With `udp`, every query is sent from its own socket and with that from a random source port, which makes it harder to forge responses. Up to 1024 sockets are open at a time for a resolver, more queries wait until one is available. `tcp` sends all queries over one connection.
+
 ### Configuration
 
 Plain DNS resolvers are instantiated with `protocol = "udp"` or `protocol = "tcp"` in the resolvers section. The port defaults to `53` when the address does not carry one.
 
 Options:
 
-- All [common resolver options](#resolvers) except `bootstrap-address`, which has no effect here since no TLS handshake needs a name.
+- All [common resolver options](#resolvers) except `bootstrap-address`, which has no effect here since no TLS handshake needs a name. `idle-timeout` only has an effect with `tcp`.
 - `edns0-udp-size` - Set the EDNS0 UDP size in queries sent upstream. Optional, and only meaningful for `udp`.
 - `socks5-address`, `socks5-username`, `socks5-password`, `socks5-resolve-local` - Connect through a [SOCKS5 proxy](#socks5-proxy-support). Optional.
 
@@ -390,15 +392,15 @@ Example config files: [doq-client.toml](../cmd/routedns/example-config/doq-clien
 
 `idle-timeout`
 
-RouteDNS keeps upstream connections open between queries rather than reconnecting each time. The `idle-timeout` option controls how long a connection with no traffic on it is kept before being torn down, in seconds. It is available on every resolver protocol. Lowering it releases connections sooner, which can matter on devices with few resources or behind stateful firewalls that track idle flows. Raising it keeps connections warm for longer, avoiding repeated handshakes on a busy resolver.
+RouteDNS keeps upstream connections open between queries rather than reconnecting each time. The `idle-timeout` option controls how long a connection with no traffic on it is kept before being torn down, in seconds. It is available on every resolver protocol except `udp`, which doesn't keep connections and ignores it. Lowering it releases connections sooner, which can matter on devices with few resources or behind stateful firewalls that track idle flows. Raising it keeps connections warm for longer, avoiding repeated handshakes on a busy resolver.
 
-If a `udp`, `tcp`, `dot` or `dtls` connection closes while queries are waiting for a response, they are sent again on a new connection. That's done once for a query, and within its `query-timeout`.
+If a `tcp`, `dot` or `dtls` connection closes while queries are waiting for a response, they are sent again on a new connection. That's done once for a query, and within its `query-timeout`.
 
 If the option is not set, each protocol applies its own default:
 
 | Protocol | Default idle timeout |
 | --- | --- |
-| `udp`, `tcp`, `dot`, `dtls` | 10 seconds |
+| `tcp`, `dot`, `dtls` | 10 seconds |
 | `doh` over TCP | 30 seconds |
 | `doh` over QUIC, `doq` | Determined by the quic-go library |
 
