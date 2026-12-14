@@ -785,6 +785,62 @@ func TestFindZoneBelowNonCut(t *testing.T) {
 	}
 }
 
+// TestFindZoneOptOut: an opt-out NSEC3 only proves an insecure delegation together
+// with the one of the closest encloser, and never below a DNAME.
+func TestFindZoneOptOut(t *testing.T) {
+	// Both www.host.child. and www.child. hash into the span of the record for child.
+	setup := func(t *testing.T, apex, host []uint16) (env denialEnv, chain, cover []dns.RR) {
+		env = newSignedChildEnv(t)
+		chain = signNSEC3Chain(t, env.childZSK, env.childZSKpriv, env.now, "child.",
+			[]string{"child.", "host.child."},
+			map[string][]uint16{"child.": apex, "host.child.": host})
+		hostHash := dns.HashName("host.child.", dns.SHA1, 0, "")
+		for i := 0; i < len(chain); i += 2 {
+			chain[i].(*dns.NSEC3).Flags = 1
+			chain[i+1] = signRRset(t, env.childZSK, env.childZSKpriv, env.now, chain[i:i+1])
+			if hash, _ := splitNSEC3Owner(chain[i].(*dns.NSEC3)); hash != hostHash {
+				cover = append(cover, chain[i], chain[i+1])
+			}
+		}
+		env.authority[rrsetKey{"host.child.", dns.TypeDS}] = chain
+		return env, chain, cover
+	}
+	apex := []uint16{dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeDNSKEY}
+	validate := func(env denialEnv, name string) error {
+		a := unsignedRR(t, name+" 300 IN A 192.0.2.66")
+		return env.v.Validate(response(name, dns.TypeA, dns.RcodeSuccess, []dns.RR{a}, nil))
+	}
+
+	t.Run("insecure delegation", func(t *testing.T) {
+		env, chain, _ := setup(t, apex, []uint16{dns.TypeA, dns.TypeRRSIG})
+		env.authority[rrsetKey{"www.host.child.", dns.TypeDS}] = chain
+		require.ErrorIs(t, validate(env, "www.host.child."), ErrInsecureDelegation)
+	})
+
+	t.Run("without the closest encloser", func(t *testing.T) {
+		env, _, cover := setup(t, apex, []uint16{dns.TypeA, dns.TypeRRSIG})
+		env.authority[rrsetKey{"www.host.child.", dns.TypeDS}] = cover
+		require.ErrorIs(t, validate(env, "www.host.child."), ErrBogusDenial)
+	})
+
+	t.Run("below a DNAME", func(t *testing.T) {
+		for _, complete := range []bool{true, false} {
+			env, chain, cover := setup(t, apex, []uint16{dns.TypeDNAME, dns.TypeRRSIG})
+			env.authority[rrsetKey{"www.host.child.", dns.TypeDS}] = cover
+			if complete {
+				env.authority[rrsetKey{"www.host.child.", dns.TypeDS}] = chain
+			}
+			require.ErrorIs(t, validate(env, "www.host.child."), ErrBogusDenial)
+		}
+	})
+
+	t.Run("below a DNAME at the apex", func(t *testing.T) {
+		env, chain, _ := setup(t, []uint16{dns.TypeNS, dns.TypeSOA, dns.TypeDNAME, dns.TypeRRSIG, dns.TypeDNSKEY}, []uint16{dns.TypeA, dns.TypeRRSIG})
+		env.authority[rrsetKey{"www.child.", dns.TypeDS}] = chain
+		require.ErrorIs(t, validate(env, "www.child."), ErrBogusDenial)
+	})
+}
+
 // TestFindZoneRejectsForgedDelegation: it must not be possible to make a signed
 // zone, or the names in it, appear unsigned or signed with other keys.
 func TestFindZoneRejectsForgedDelegation(t *testing.T) {

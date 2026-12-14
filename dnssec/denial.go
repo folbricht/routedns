@@ -23,6 +23,7 @@ func (v *validation) verifyDSDenial(ns []dns.RR, name string, parentKeys []*dns.
 	zone := dns.CanonicalName(parentKeys[0].Hdr.Name)
 	rrsets, sigs := groupRRsByTypeAndName(ns)
 
+	var nsec3s []*dns.NSEC3
 	for key, rrset := range rrsets {
 		if key.rrtype != dns.TypeNSEC && key.rrtype != dns.TypeNSEC3 {
 			continue
@@ -40,17 +41,18 @@ func (v *validation) verifyDSDenial(ns []dns.RR, name string, parentKeys []*dns.
 					return false, nil
 				}
 			case *dns.NSEC3:
-				if !nsec3IsUsable(r, zone) {
-					continue
-				}
-				if v.nsec3DeniesDS(r, name) {
-					return true, nil
-				}
-				if v.nsec3Matches(r, name) && bitmapProvesNoDelegation(r.TypeBitMap) {
-					return false, nil
+				// With opt-out, it can take more than one record
+				if nsec3IsUsable(r, zone) && v.nsec3CanDeny(r, name, dns.TypeDS) {
+					nsec3s = append(nsec3s, r)
 				}
 			}
 		}
+	}
+	if v.nsec3DeniesDS(nsec3s, name) {
+		return true, nil
+	}
+	if r := v.nsec3Matching(nsec3s, name); r != nil && bitmapProvesNoDelegation(r.TypeBitMap) {
+		return false, nil
 	}
 	return false, fmt.Errorf("%w for %s", ErrBogusDenial, name)
 }
@@ -74,14 +76,17 @@ func nsecDeniesDelegation(r *dns.NSEC, name string) bool {
 	return nsecProvesEmptyNonTerminal(r, name)
 }
 
-// nsec3DeniesDS reports whether the NSEC3 record proves an insecure
-// delegation at name, either by an exact hash match with NS-but-no-DS, or by
-// an opt-out span covering the hashed name (RFC 5155 §6, §8.6).
-func (v *validation) nsec3DeniesDS(r *dns.NSEC3, name string) bool {
-	if v.nsec3Matches(r, name) {
+// nsec3DeniesDS reports whether the NSEC3 records prove an insecure delegation
+// at name, either by an exact hash match with NS-but-no-DS, or by a closest
+// encloser proof with an opt-out span (RFC 5155 §6, §8.6). The span alone isn't
+// enough. Names below a DNAME are always covered by one, but can't be delegations.
+// The records must be allowed by nsec3CanDeny.
+func (v *validation) nsec3DeniesDS(nsec3s []*dns.NSEC3, name string) bool {
+	if r := v.nsec3Matching(nsec3s, name); r != nil {
 		return bitmapProvesInsecureDelegation(r.TypeBitMap)
 	}
-	return isOptOut(r) && v.nsec3Covers(r, name)
+	_, cover := v.nsec3ClosestEncloser(nsec3s, name)
+	return cover != nil && isOptOut(cover)
 }
 
 // bitmapProvesInsecureDelegation reports whether an NSEC/NSEC3 type bitmap at
