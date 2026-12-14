@@ -151,7 +151,7 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 	qtype := answer.Question[0].Qtype
 	val := v.newValidation(answer.Ns)
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
-	name, answered, synthesized := followAliases(rrsets, answer.Question[0].Name, qtype)
+	name, answered, synthesized := v.followAliases(rrsets, answer.Question[0].Name, qtype)
 
 	// An insecure RRset must not hide a bogus one, so look at all of them
 	// before reporting it.
@@ -210,7 +210,7 @@ func (v *validation) authenticatedNs() []dns.RR {
 // qname. It returns the name at the end of the chain and whether there are
 // records of type qtype for it, as well as the CNAMEs that were synthesized
 // from a DNAME. Those aren't signed (RFC 6672 §5.3.1), the DNAME is.
-func followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (name string, answered bool, synthesized map[rrsetKey]bool) {
+func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (name string, answered bool, synthesized map[rrsetKey]bool) {
 	name = dns.CanonicalName(qname)
 	synthesized = make(map[rrsetKey]bool)
 
@@ -222,7 +222,7 @@ func followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (na
 		if len(cname) > 0 {
 			target = dns.CanonicalName(cname[0].(*dns.CNAME).Target)
 		}
-		if t, ok := dnameTarget(rrsets, name); ok {
+		if t, ok := v.dnameTarget(rrsets, name); ok {
 			if len(cname) == 1 && target == t {
 				synthesized[cnameKey] = true
 			}
@@ -240,9 +240,10 @@ func followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qtype uint16) (na
 }
 
 // dnameTarget returns the name that a DNAME above name, if there is one in
-// rrsets, redirects it to.
-func dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (string, bool) {
-	for n := dns.CountLabel(name) - 1; n > 0; n-- {
+// rrsets, redirects it to. Those above the closest trust anchor don't apply.
+func (v *Validator) dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (string, bool) {
+	top := max(dns.CountLabel(v.closestAnchor(name, false)), 1)
+	for n := dns.CountLabel(name) - 1; n >= top; n-- {
 		owner := lastNLabels(name, n)
 		if dname := rrsets[rrsetKey{name: owner, rrtype: dns.TypeDNAME}]; len(dname) > 0 {
 			target := strings.TrimSuffix(name, owner) + dname[0].(*dns.DNAME).Target
@@ -303,19 +304,28 @@ func (v *validation) validateRRset(rrset []dns.RR, sigs []*dns.RRSIG) error {
 // keys and only one is valid against the currently-published DNSKEY RRset.
 func (v *validation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.RRSIG, error) {
 	owner := dns.CanonicalName(rrset[0].Header().Name)
+	rrtype := rrset[0].Header().Rrtype
+	anchor := v.closestAnchor(owner, false)
+	// The zone above an anchor can have a DS and NSEC with the same name
+	top := v.closestAnchor(owner, rrtype == dns.TypeDS || rrtype == dns.TypeNSEC)
 	lastErr := ErrNoSignature
 	for _, sig := range sigs {
 		// RFC 4035 §5.3.1: the RRSIG Signer's Name MUST be the zone that
 		// contains the RRset, i.e. equal to or an ancestor of the owner name.
 		// Verify() checks this as well, but checking it here first avoids
-		// building a chain of trust for a signer that can't be valid.
+		// building a chain of trust for a signer that can't be valid. Neither can
+		// one above the closest trust anchor.
 		signer := dns.CanonicalName(sig.SignerName)
 		// dns.IsSubDomain(parent, child): true when child is at or below parent.
-		if !dns.IsSubDomain(signer, owner) {
+		if !dns.IsSubDomain(signer, owner) || !dns.IsSubDomain(top, signer) {
 			lastErr = fmt.Errorf("%w: %s cannot sign %s", ErrSignerOutOfBailiwick, signer, owner)
 			continue
 		}
 		keys, err := v.buildChainOfTrust(signer)
+		if errors.Is(err, ErrInsecureDelegation) && !dns.IsSubDomain(anchor, signer) {
+			// The owner has a trust anchor, so it isn't insecure even if the zone above is
+			err = fmt.Errorf("%w: %s is unsigned and cannot sign %s", ErrSignerOutOfBailiwick, signer, owner)
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -327,6 +337,22 @@ func (v *validation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.RRSIG,
 		return sig, nil
 	}
 	return nil, lastErr
+}
+
+// closestAnchor returns the zone of the closest trust anchor at or above name, or
+// only above it with parentSide. That's for records in the parent zone, like DS.
+// Returns the root if there is none.
+func (v *Validator) closestAnchor(name string, parentSide bool) string {
+	off, end := 0, false
+	if parentSide {
+		off, end = dns.NextLabel(name, 0)
+	}
+	for ; !end; off, end = dns.NextLabel(name, off) {
+		if zone := name[off:]; len(v.anchors[zone]) > 0 {
+			return zone
+		}
+	}
+	return "."
 }
 
 // buildChainOfTrust builds a DNSSEC chain of trust from the trust anchor down to
