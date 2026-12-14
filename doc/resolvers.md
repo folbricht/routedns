@@ -92,6 +92,10 @@ bootstrap-address = "8.8.8.8"
 
 Plain, un-encrypted DNS protocol clients for UDP or TCP. Note that UDP responses can be truncated so it is common to use it in combination with a [truncate-retry](caching.md#retrying-truncated-responses) group to define a fallback.
 
+Only use `udp` in trusted networks, for example to reach a resolver on the same host or in a local network where all devices and clients are trusted. Plain DNS over UDP is neither encrypted nor authenticated. Others on the path can read queries and change responses, and even without access to the traffic it's possible to forge responses, which can then end up in a cache and be served to all clients.
+
+For upstreams on the internet, or if the network or the clients aren't trusted, use an encrypted protocol such as [DoT](#dns-over-tls-resolver), [DoH](#dns-over-https-resolver) or [DoQ](#dns-over-quic-resolver) instead.
+
 ### Configuration
 
 Plain DNS resolvers are instantiated with `protocol = "udp"` or `protocol = "tcp"` in the resolvers section. The port defaults to `53` when the address does not carry one.

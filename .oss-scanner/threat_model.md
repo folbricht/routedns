@@ -17,8 +17,9 @@ internet as a public DoH/DoT endpoint.
   listener. `allowed-net` restricts who may query, and a bypass of it is in
   scope.
 - **Upstream responses.** Responses from upstream resolvers are untrusted.
-  Plain DNS upstreams can be spoofed off-path; any upstream may return
-  malformed, oversized or mismatched answers.
+  Any upstream may return malformed, oversized or mismatched answers. Plain
+  DNS upstreams can be spoofed off-path, see "Leave alone" for what is an
+  accepted risk with `udp`.
 - **Remote blocklists and trust anchors.** Lists fetched over HTTP(S)
   (`blocklistloader-http.go`) and trust anchors from `dnssec-trust-anchor-url`
   come from a third party the operator chose. Treat their content as
@@ -101,6 +102,11 @@ resolver the operator chose to expose are not vulnerabilities in RouteDNS.
   that path.
 - Weak settings an operator explicitly configured (no TLS, no `allowed-net`,
   `dnssec-log-only`, a permissive Lua script).
+- Forging responses to a `udp` resolver by guessing its source port and query
+  ID. All its queries share a socket, and the number of identical ones is not
+  limited. `udp` upstreams are documented as only suitable for trusted
+  networks. Accepting a response with the wrong ID, question or sender is still
+  in scope.
 
 ## Reports and patches
 
