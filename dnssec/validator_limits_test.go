@@ -126,6 +126,28 @@ func TestValidateLimitsLookups(t *testing.T) {
 	require.Equal(t, 5, count) // DNSKEY of the two zones, DS of three names
 }
 
+// TestValidateLimitsAliases: a DNAME can make the name longer every time it's
+// applied. That must stop once it's no longer a valid name.
+func TestValidateLimitsAliases(t *testing.T) {
+	env := newSignedChildEnv(t)
+	answer := []dns.RR{unsignedRR(t, "a.child. 300 IN DNAME "+strings.Repeat("x.", 50)+"a.child.")}
+	for i := range 1000 {
+		answer = append(answer, unsignedRR(t, fmt.Sprintf("%d.child. 300 IN A 192.0.2.1", i)))
+	}
+	start := time.Now()
+	require.Error(t, env.v.Validate(response("www.a.child.", dns.TypeA, dns.RcodeSuccess, answer, nil)))
+	require.Less(t, time.Since(start), 5*time.Second)
+
+	for _, n := range []int{maxAliases, maxAliases + 1} {
+		answer := env.signed(t, fmt.Sprintf("%d.child. 300 IN A 192.0.2.1", n))
+		for i := range n {
+			answer = append(answer, env.signed(t, fmt.Sprintf("%d.child. 300 IN CNAME %d.child.", i, i+1))...)
+		}
+		err := env.v.Validate(response("0.child.", dns.TypeA, dns.RcodeSuccess, answer, nil))
+		require.Equal(t, n <= maxAliases, err == nil, "%d: %v", n, err)
+	}
+}
+
 // TestValidateLimitsTTL: the TTL in the header isn't signed, it must not be
 // possible to keep records or keys past the signed TTL or the signature.
 func TestValidateLimitsTTL(t *testing.T) {
