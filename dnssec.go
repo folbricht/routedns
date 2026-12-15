@@ -4,6 +4,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"slices"
 
 	"github.com/folbricht/routedns/dnssec"
 	"github.com/miekg/dns"
@@ -176,9 +177,20 @@ func stripDNSSEC(answer *dns.Msg, clientSetDo, clientHadEdns0 bool, qtype uint16
 	if clientSetDo {
 		return
 	}
+	ttl, _ := minTTL(answer)
 	answer.Answer = filterDNSSECRR(answer.Answer, qtype)
 	answer.Ns = filterDNSSECRR(answer.Ns, qtype)
 	answer.Extra = filterDNSSECRR(answer.Extra, qtype)
+
+	// The records with the lowest TTL can be gone, like those that prove a denial. A
+	// cache must not keep the response for longer without them.
+	if remaining, ok := minTTL(answer); ok && remaining > ttl {
+		for _, rr := range slices.Concat(answer.Answer, answer.Ns, answer.Extra) {
+			if rr.Header().Rrtype != dns.TypeOPT {
+				rr.Header().Ttl = ttl
+			}
+		}
+	}
 
 	if !clientHadEdns0 {
 		// Remove OPT record entirely

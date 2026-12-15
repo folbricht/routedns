@@ -64,6 +64,37 @@ func TestDNSSECValidatorDOFlag(t *testing.T) {
 	}
 }
 
+// Removing DNSSEC records doesn't extend the time a response can be cached for.
+func TestStripDNSSECTTL(t *testing.T) {
+	rr := func(s string) dns.RR {
+		rr, err := dns.NewRR(s)
+		require.NoError(t, err)
+		return rr
+	}
+	denial := func() *dns.Msg {
+		a := new(dns.Msg)
+		a.SetRcode(new(dns.Msg).SetQuestion("a.example.com.", dns.TypeA), dns.RcodeNameError)
+		a.Ns = []dns.RR{rr("example.com. 300 IN NSEC b.example.com. A NSEC"), rr("example. 3600 IN NS ns.example.")}
+		a.Extra = []dns.RR{rr("other. 2147483647 IN A 192.0.2.1")}
+		a.SetEdns0(1232, false)
+		return a
+	}
+	a := denial()
+	stripDNSSEC(a, false, true, dns.TypeA)
+	require.Len(t, a.Ns, 1)
+	require.EqualValues(t, 300, a.Ns[0].Header().Ttl)
+	require.EqualValues(t, 300, a.Extra[0].Header().Ttl)
+	require.Equal(t, uint16(1232), a.IsEdns0().UDPSize())
+	require.Zero(t, a.IsEdns0().Hdr.Ttl)
+
+	// Not changed if the lowest one remains
+	a = denial()
+	a.Answer = []dns.RR{rr("a.example.com. 60 IN A 192.0.2.1")}
+	stripDNSSEC(a, false, true, dns.TypeA)
+	require.EqualValues(t, 60, a.Answer[0].Header().Ttl)
+	require.EqualValues(t, 3600, a.Ns[0].Header().Ttl)
+}
+
 // Responses are either authenticated, or from a zone that's known not to be signed, or
 // they're replaced with SERVFAIL. What upstream says about it doesn't count.
 func TestDNSSECValidator(t *testing.T) {
