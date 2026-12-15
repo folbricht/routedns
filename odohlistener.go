@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
@@ -65,6 +66,7 @@ func NewODoHListener(id, addr string, opt ODoHListenerOptions, resolver Resolver
 		r:    resolver,
 		opt:  opt,
 		proxyClient: &http.Client{
+			Timeout: dohServerTimeout, // Includes the time to read the response
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -147,7 +149,7 @@ func (s *ODoHListener) ODoHproxyHandler(w http.ResponseWriter, r *http.Request) 
 		"client", r.RemoteAddr,
 		"target", host,
 	)
-	response, err := forwardProxyRequest(s.proxyClient, host, path, b, contentType)
+	response, err := forwardProxyRequest(r.Context(), s.proxyClient, host, path, b, contentType)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -162,21 +164,26 @@ func (s *ODoHListener) ODoHproxyHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", ODOH_CONTENT_TYPE)
-	if _, err := io.Copy(w, response.Body); err != nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	// Read all of it first. Data from the target would be buffered otherwise if the
+	// client is slow.
+	b, err = readBoundedBody(response.Body, maxDoHResponseSize)
+	if err != nil {
+		http.Error(w, "failed to read response from target", http.StatusBadGateway)
 		return
 	}
+
+	w.Header().Set("Content-Type", ODOH_CONTENT_TYPE)
+	_, _ = w.Write(b)
 }
 
-func forwardProxyRequest(client *http.Client, host string, path string, body []byte, contentType string) (*http.Response, error) {
+func forwardProxyRequest(ctx context.Context, client *http.Client, host string, path string, body []byte, contentType string) (*http.Response, error) {
 	url := &url.URL{
 		Scheme: "https",
 		Host:   host,
 		Path:   path,
 	}
 	targetURL := url.String()
-	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		Log.Error("Failed creating target POST request", "error", err)
 		return nil, errors.New("failed creating target POST request")
