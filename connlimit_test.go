@@ -147,3 +147,44 @@ func TestQUICListenerClosedConnections(t *testing.T) {
 		})
 	}
 }
+
+// Clients that don't read are disconnected. A deadline set by the server still applies.
+func TestListenerWriteTimeout(t *testing.T) {
+	for name, test := range map[string]struct{ timeout, deadline time.Duration }{
+		"no deadline":    {50 * time.Millisecond, 0},
+		"later deadline": {50 * time.Millisecond, time.Minute},
+		"deadline":       {time.Minute, 50 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			limiter := newConnLimiter("test-write-timeout", ListenOptions{})
+			ln = &limitedTCPListener{Listener: ln, limiter: limiter, writeTimeout: test.timeout}
+			defer ln.Close()
+			client, err := net.Dial("tcp", ln.Addr().String())
+			require.NoError(t, err)
+			defer client.Close()
+			conn, err := ln.Accept()
+			require.NoError(t, err)
+			defer conn.Close()
+			if test.deadline > 0 {
+				require.NoError(t, conn.SetDeadline(time.Now().Add(test.deadline)))
+			}
+
+			result := make(chan error, 1)
+			go func() {
+				_, err := conn.Write(make([]byte, 100<<20))
+				result <- err
+			}()
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "still writing")
+			}
+			_, err = conn.Write([]byte{0})
+			require.ErrorIs(t, err, net.ErrClosed)
+			require.Zero(t, limiter.count)
+		})
+	}
+}

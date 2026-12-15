@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -127,12 +128,13 @@ func listenTCP(id, network, addr string, opt ListenOptions) (net.Listener, error
 	if err != nil {
 		return nil, err
 	}
-	return &limitedTCPListener{Listener: ln, limiter: newConnLimiter(id, opt)}, nil
+	return &limitedTCPListener{Listener: ln, limiter: newConnLimiter(id, opt), writeTimeout: listenerWriteTimeout}, nil
 }
 
 type limitedTCPListener struct {
 	net.Listener
-	limiter *connLimiter
+	limiter      *connLimiter
+	writeTimeout time.Duration
 }
 
 func (l *limitedTCPListener) Accept() (net.Conn, error) {
@@ -141,12 +143,50 @@ func (l *limitedTCPListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	remove := l.limiter.add(conn.RemoteAddr(), func() { conn.Close() })
-	return &limitedTCPConn{TCPConn: conn.(*net.TCPConn), remove: remove}, nil
+	return &limitedTCPConn{TCPConn: conn.(*net.TCPConn), remove: remove, writeTimeout: l.writeTimeout}, nil
 }
 
+// listenerWriteTimeout is the time a client has to receive what is sent to it.
+const listenerWriteTimeout = 10 * time.Second
+
+// limitedTCPConn is a connection of a limitedTCPListener. Clients that don't read
+// are disconnected. That has to be done below TLS, which can also write when it's
+// reading, to respond to a key update.
 type limitedTCPConn struct {
 	*net.TCPConn
-	remove func()
+	remove       func()
+	writeTimeout time.Duration
+
+	mu       sync.Mutex
+	deadline time.Time // Set by the server
+}
+
+func (c *limitedTCPConn) SetDeadline(t time.Time) error {
+	_ = c.SetWriteDeadline(t)
+	return c.SetReadDeadline(t)
+}
+
+func (c *limitedTCPConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadline = t
+	return c.TCPConn.SetWriteDeadline(t)
+}
+
+func (c *limitedTCPConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	deadline := time.Now().Add(c.writeTimeout)
+	if !c.deadline.IsZero() && c.deadline.Before(deadline) {
+		deadline = c.deadline
+	}
+	_ = c.TCPConn.SetWriteDeadline(deadline)
+	c.mu.Unlock()
+	n, err := c.TCPConn.Write(b)
+	if err != nil {
+		// Servers ignore the error and would wait again with the next write
+		c.Close()
+	}
+	return n, err
 }
 
 func (c *limitedTCPConn) Close() error {
