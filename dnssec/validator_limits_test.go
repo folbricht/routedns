@@ -95,15 +95,19 @@ func TestValidateNSEC3Parameters(t *testing.T) {
 func TestValidateLimitsLookups(t *testing.T) {
 	qname := strings.Repeat("a.", 110) + "child."
 	count := 0
+	var latency time.Duration
 	setup := func(qname string) (denialEnv, *dns.Msg) {
 		env := newSignedChildEnv(t)
 		// Nothing between child. and qname is a zone
 		for n := 2; n < dns.CountLabel(qname); n++ {
 			env.authority[rrsetKey{lastNLabels(qname, n), dns.TypeDS}] = env.nsec(t, "child.", qname, dns.TypeNS, dns.TypeSOA)
 		}
+		now := env.now
+		env.v.now = func() time.Time { return now }
 		resolver := env.v.resolver
 		env.v.resolver = func(q *dns.Msg) (*dns.Msg, error) {
 			count++
+			now = now.Add(latency)
 			return resolver(q)
 		}
 		a := unsignedRR(t, qname+" 300 IN A 192.0.2.66")
@@ -120,8 +124,14 @@ func TestValidateLimitsLookups(t *testing.T) {
 	require.ErrorIs(t, env.v.Validate(answer), ErrLimitExceeded)
 	require.Equal(t, maxLookups, count)
 
+	// Slow servers reach the time limit first
+	count, latency = 0, time.Second
+	env, answer = setup(qname)
+	require.ErrorIs(t, env.v.Validate(answer), ErrLimitExceeded)
+	require.Equal(t, 6, count)
+
 	// The same name isn't looked up more than once
-	count = 0
+	count, latency = 0, 0
 	env, answer = setup("a.b.c.child.")
 	require.ErrorIs(t, env.v.Validate(answer), ErrNoKey)
 	require.Equal(t, 5, count) // DNSKEY of the two zones, DS of three names

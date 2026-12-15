@@ -30,6 +30,8 @@ const (
 	maxLookups   = 100 // DNS queries
 	maxCryptoOps = 256 // Signature verifications and hashes
 	maxAliases   = 20  // CNAME and DNAME redirections
+
+	maxLookupTime = 5 * time.Second // No more DNS queries are started after that
 )
 
 // Limits on the DNSKEY RRset of a zone, since all of its keys are cached.
@@ -111,8 +113,9 @@ type validation struct {
 
 	noDS      map[string]bool // Names without DS, true if it's an insecure delegation
 	hashes    map[nsec3Hash]string
-	lookups   int // Remaining DNS queries
-	cryptoOps int // Remaining signature verifications and hashes
+	lookups   int       // Remaining DNS queries
+	deadline  time.Time // For starting DNS queries
+	cryptoOps int       // Remaining signature verifications and hashes
 }
 
 func (v *Validator) newValidation(ns []dns.RR) *validation {
@@ -125,6 +128,7 @@ func (v *Validator) newValidation(ns []dns.RR) *validation {
 		noDS:      make(map[string]bool),
 		hashes:    make(map[nsec3Hash]string),
 		lookups:   maxLookups,
+		deadline:  v.now().Add(maxLookupTime),
 		cryptoOps: maxCryptoOps,
 	}
 }
@@ -562,7 +566,7 @@ func (v *validation) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) 
 // lookup queries for an RRset and returns it with its RRSIGs, as well as the
 // authority section of the response. Records for other names are ignored.
 func (v *validation) lookup(name string, rrtype uint16) (rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR, err error) {
-	if v.lookups <= 0 {
+	if v.lookups <= 0 || v.now().After(v.deadline) {
 		return nil, nil, nil, ErrLimitExceeded
 	}
 	v.lookups--
