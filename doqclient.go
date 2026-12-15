@@ -200,6 +200,11 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		return nil, err
 	}
 
+	if len(p) > dns.MaxMsgSize { // Doesn't fit in the length prefix
+		d.metrics.err.Add("pack", 1)
+		return nil, errors.New("query too large")
+	}
+
 	// Add a length prefix
 	b := make([]byte, 2+len(p))
 	binary.BigEndian.PutUint16(b, uint16(len(p)))

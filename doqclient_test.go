@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -543,4 +544,35 @@ func TestDoQClientPadding(t *testing.T) {
 	_, err = d.Resolve(q, ClientInfo{})
 	require.NoError(t, err)
 	require.Equal(t, QueryPaddingBlockSize, <-size)
+}
+
+// Messages that are too large for the length prefix aren't sent. The upstream would only
+// read a part of them, and the rest would use up the flow control window of the connection.
+func TestDoQMessageSize(t *testing.T) {
+	large := &dns.NULL{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeNULL, Class: dns.ClassINET}, Data: strings.Repeat("a", 40000)}
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		if q.Question[0].Qtype == dns.TypeNULL {
+			a.Answer = []dns.RR{large, large}
+		}
+		return a, nil
+	}}
+	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq-size", startTestListener(t, "doq", ListenOptions{}, false, upstream), DoQClientOptions{TLSConfig: tlsConfig})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	q.Extra = []dns.RR{large, large}
+	_, err = d.Resolve(q, ClientInfo{})
+	require.ErrorContains(t, err, "too large")
+	require.Zero(t, upstream.HitCount())
+
+	q = new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeNULL)
+	a, err := d.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
 }
