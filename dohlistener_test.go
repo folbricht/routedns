@@ -122,6 +122,47 @@ func TestDoHListenerPostBodySizeLimit(t *testing.T) {
 	})
 }
 
+// Large headers are rejected, whether the listener uses TCP or QUIC.
+func TestHTTPListenerHeaderLimit(t *testing.T) {
+	serverConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
+	require.NoError(t, err)
+	clientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+
+	for _, transport := range []string{"tcp", "quic"} {
+		protocol, network, getAddress := "doh", "tcp", getLnAddress
+		var client http.RoundTripper = &http.Transport{TLSClientConfig: clientConfig}
+		if transport == "quic" {
+			protocol, network, getAddress = "doh-quic", "udp", getUDPLnAddress
+			client = &http3.Transport{TLSClientConfig: clientConfig}
+		}
+		adminAddr, err := getAddress()
+		require.NoError(t, err)
+		admin, err := NewAdminListener("test-admin-header", adminAddr, AdminListenerOptions{TLSConfig: serverConfig, Transport: transport})
+		require.NoError(t, err)
+		go admin.Start()
+		t.Cleanup(func() { admin.Stop() })
+		waitForListener(t, network, adminAddr)
+
+		for name, url := range map[string]string{
+			"doh":   "https://" + startTestListener(t, protocol, ListenOptions{}, false, new(TestResolver)) + "/dns-query?dns=AAABAAABAAAAAAAAAWEAAAEAAQ",
+			"admin": "https://" + adminAddr + "/routedns/vars",
+		} {
+			t.Run(name+"-"+transport, func(t *testing.T) {
+				for size, status := range map[int]int{8 << 10: http.StatusOK, 64 << 10: http.StatusRequestHeaderFieldsTooLarge} {
+					r, err := http.NewRequest(http.MethodGet, url, nil)
+					require.NoError(t, err)
+					r.Header.Set("Cookie", strings.Repeat("a", size))
+					resp, err := client.RoundTrip(r)
+					require.NoError(t, err)
+					resp.Body.Close()
+					require.Equal(t, status, resp.StatusCode)
+				}
+			})
+		}
+	}
+}
+
 // TestDoHListenerStopBeforeStart verifies Stop() is a no-op rather than a
 // nil-panic when called before Start() has assigned the server. The netns
 // supervisor can call Stop() this early when a namespace flaps.

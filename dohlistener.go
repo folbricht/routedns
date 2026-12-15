@@ -28,6 +28,12 @@ const dohServerTimeout = 10 * time.Second
 // the server into memory exhaustion with an oversized or slow-streamed body.
 const maxDoHRequestSize = 65535
 
+// maxHTTPHeaderSize is the largest request header accepted by the DoH, ODoH and
+// admin listeners. The default is 1 MB for every open request, and with HTTP/2
+// compression it takes a client very little data to fill that. This leaves room
+// for DNS messages of about 11 KB in GET requests.
+const maxHTTPHeaderSize = 16 << 10
+
 // DoHListener is a DNS listener/server for DNS-over-HTTPS.
 type DoHListener struct {
 	mu         sync.Mutex
@@ -126,11 +132,12 @@ func (s *DoHListener) Start() error {
 // Start the DoH server with TCP transport.
 func (s *DoHListener) startTCP() error {
 	httpServer := &http.Server{
-		Addr:         s.addr,
-		TLSConfig:    s.opt.TLSConfig,
-		ReadTimeout:  dohServerTimeout,
-		WriteTimeout: dohServerTimeout,
-		Handler:      s.opt.customMux,
+		Addr:           s.addr,
+		TLSConfig:      s.opt.TLSConfig,
+		ReadTimeout:    dohServerTimeout,
+		WriteTimeout:   dohServerTimeout,
+		MaxHeaderBytes: maxHTTPHeaderSize,
+		Handler:        s.opt.customMux,
 	}
 	s.mu.Lock()
 	s.httpServer = httpServer
@@ -170,8 +177,9 @@ func (s *DoHListener) startQUIC() error {
 	// Note: no QUICConfig here. It is only consulted when http3.Server builds
 	// its own listener; ServeListener below uses the one configured above.
 	quicServer := &http3.Server{
-		TLSConfig: s.opt.TLSConfig,
-		Handler:   s.opt.customMux,
+		TLSConfig:      s.opt.TLSConfig,
+		Handler:        s.opt.customMux,
+		MaxHeaderBytes: maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
 	s.quicServer = quicServer

@@ -84,11 +84,12 @@ func (s *AdminListener) Start() error {
 // Start the admin server with TCP transport.
 func (s *AdminListener) startTCP() error {
 	httpServer := &http.Server{
-		Addr:         s.addr,
-		TLSConfig:    s.opt.TLSConfig,
-		Handler:      s.handler,
-		ReadTimeout:  adminServerTimeout,
-		WriteTimeout: adminServerTimeout,
+		Addr:           s.addr,
+		TLSConfig:      s.opt.TLSConfig,
+		Handler:        s.handler,
+		ReadTimeout:    adminServerTimeout,
+		WriteTimeout:   adminServerTimeout,
+		MaxHeaderBytes: maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
 	s.httpServer = httpServer
@@ -120,9 +121,10 @@ func (s *AdminListener) startQUIC() error {
 		return err
 	}
 	quicServer := &http3.Server{
-		TLSConfig:  s.opt.TLSConfig,
-		Handler:    s.handler,
-		QUICConfig: &quic.Config{},
+		TLSConfig:      s.opt.TLSConfig,
+		Handler:        s.handler,
+		QUICConfig:     &quic.Config{},
+		MaxHeaderBytes: maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
 	s.quicServer = quicServer
