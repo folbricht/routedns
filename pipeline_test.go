@@ -175,6 +175,31 @@ func TestPipelineIdleTimeout(t *testing.T) {
 	})
 }
 
+// If the upstream stops reading, the connection is replaced after the idle timeout.
+func TestPipelineWriteTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		u := &testUpstream{handler: func(conn, query int, q *dns.Msg) *dns.Msg { return q }}
+		stalled, client := net.Pipe()
+		defer stalled.Close()
+		dial := func(addr string) (*dns.Conn, error) {
+			if client != nil {
+				conn := &dns.Conn{Conn: client}
+				client = nil
+				return conn, nil
+			}
+			return u.dial(addr)
+		}
+		p := NewPipeline("test", "localhost:53", testDialer(dial), time.Second, 3*time.Second)
+		defer u.stop(p)
+
+		_, err := p.Resolve(testResponseQuery())
+		require.ErrorAs(t, err, &QueryTimeoutError{})
+		time.Sleep(3 * time.Second)
+		_, err = p.Resolve(testResponseQuery())
+		require.NoError(t, err)
+	})
+}
+
 // A zero idle timeout keeps the package default rather than expiring
 // connections immediately.
 func TestPipelineIdleTimeoutDefault(t *testing.T) {
