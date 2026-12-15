@@ -183,9 +183,11 @@ func (s *DoHListener) startQUIC() error {
 	// Note: no QUICConfig here. It is only consulted when http3.Server builds
 	// its own listener; ServeListener below uses the one configured above.
 	quicServer := &http3.Server{
-		TLSConfig:      s.opt.TLSConfig,
-		Handler:        s.opt.customMux,
-		MaxHeaderBytes: maxHTTPHeaderSize,
+		TLSConfig:         s.opt.TLSConfig,
+		Handler:           deadlineHandler(dohServerTimeout, s.opt.customMux),
+		ReadHeaderTimeout: dohServerTimeout,
+		IdleTimeout:       5 * time.Minute, // Unlike MaxIdleTimeout above, PINGs don't extend it
+		MaxHeaderBytes:    maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
 	s.quicServer = quicServer
@@ -222,6 +224,18 @@ func (s *DoHListener) Stop() error {
 
 func (s *DoHListener) String() string {
 	return s.id
+}
+
+// deadlineHandler limits the time to read a request and to write the response,
+// like ReadTimeout and WriteTimeout do in http.Server. http3.Server has neither.
+func deadlineHandler(timeout time.Duration, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := http.NewResponseController(w)
+		deadline := time.Now().Add(timeout)
+		_ = c.SetReadDeadline(deadline)
+		_ = c.SetWriteDeadline(deadline)
+		h.ServeHTTP(w, r)
+	})
 }
 
 func (s *DoHListener) dohHandler(w http.ResponseWriter, r *http.Request) {

@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	quic "github.com/quic-go/quic-go"
@@ -233,4 +236,38 @@ func dohGet(t *testing.T, tlsConfig *tls.Config, addr string, m *dns.Msg, method
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	return resp.StatusCode
+}
+
+// A request that isn't sent in full has to end, over HTTP/3 as well.
+func TestDeadlineHandler(t *testing.T) {
+	addr, err := getUDPLnAddress()
+	require.NoError(t, err)
+	tlsConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
+	require.NoError(t, err)
+	readErr := make(chan error, 1)
+	s := &http3.Server{
+		Addr:      addr,
+		TLSConfig: http3.ConfigureTLSConfig(tlsConfig),
+		Handler: deadlineHandler(50*time.Millisecond, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, err := io.ReadAll(r.Body)
+			readErr <- err
+		})),
+	}
+	go s.ListenAndServe() //nolint:errcheck
+	defer s.Close()
+	waitForListener(t, "udp", addr)
+
+	client := &http3.Transport{TLSClientConfig: resumableTestTLSConfig(t)}
+	defer client.Close()
+	body, w := io.Pipe()
+	defer w.Close()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+addr, body)
+	require.NoError(t, err)
+	go client.RoundTrip(r) //nolint:errcheck
+	select {
+	case err := <-readErr:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "request is still open")
+	}
 }

@@ -121,10 +121,12 @@ func (s *AdminListener) startQUIC() error {
 		return err
 	}
 	quicServer := &http3.Server{
-		TLSConfig:      s.opt.TLSConfig,
-		Handler:        s.handler,
-		QUICConfig:     &quic.Config{},
-		MaxHeaderBytes: maxHTTPHeaderSize,
+		TLSConfig:         s.opt.TLSConfig,
+		Handler:           deadlineHandler(adminServerTimeout, s.handler),
+		QUICConfig:        &quic.Config{},
+		ReadHeaderTimeout: adminServerTimeout,
+		IdleTimeout:       adminServerTimeout,
+		MaxHeaderBytes:    maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
 	s.quicServer = quicServer
