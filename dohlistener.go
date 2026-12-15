@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +130,16 @@ func (s *DoHListener) Start() error {
 	return s.startTCP()
 }
 
+// connOptions returns the options for connections. Proxies can connect if they're
+// not in the allowed networks, the address they send is checked for every query.
+func (s *DoHListener) connOptions() ListenOptions {
+	opt := s.opt.ListenOptions
+	if len(opt.AllowedNet) > 0 && s.opt.HTTPProxyNet != nil {
+		opt.AllowedNet = append(slices.Clip(opt.AllowedNet), s.opt.HTTPProxyNet)
+	}
+	return opt
+}
+
 // Start the DoH server with TCP transport.
 func (s *DoHListener) startTCP() error {
 	httpServer := &http.Server{
@@ -143,7 +154,7 @@ func (s *DoHListener) startTCP() error {
 	s.httpServer = httpServer
 	s.mu.Unlock()
 
-	ln, err := listenTCP(s.id, "tcp", s.addr, s.opt.ListenOptions)
+	ln, err := listenTCP(s.id, "tcp", s.addr, s.connOptions())
 	if err != nil {
 		return err
 	}
@@ -169,7 +180,7 @@ func (s *DoHListener) startQUIC() error {
 	if err != nil {
 		return err
 	}
-	limiter := newConnLimiter(s.id, s.opt.ListenOptions)
+	limiter := newConnLimiter(s.id, s.connOptions())
 	transport := newQUICTransport(udpConn, limiter)
 	tlsConf := http3.ConfigureTLSConfig(s.opt.TLSConfig)
 	quicLn, err := transport.ListenEarly(tlsConf, &quic.Config{

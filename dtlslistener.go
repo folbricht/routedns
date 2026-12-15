@@ -77,11 +77,17 @@ type dtlsListener struct {
 }
 
 func (l dtlsListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if !l.limiter.allowed(conn.RemoteAddr()) {
+			conn.Close()
+			continue
+		}
+		return &limitedDTLSConn{dtlsConn: &dtlsConn{Conn: conn.(*dtls.Conn)}, limiter: l.limiter}, nil
 	}
-	return &limitedDTLSConn{dtlsConn: &dtlsConn{Conn: conn.(*dtls.Conn)}, limiter: l.limiter}, nil
 }
 
 // limitedDTLSConn counts for the connection limit of the listener once the first

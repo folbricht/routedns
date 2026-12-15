@@ -133,7 +133,7 @@ func TestDTLSListenerHandshakeDeadline(t *testing.T) {
 	_, err = client.Write(clientHello(t))
 	require.NoError(t, err)
 
-	conn, err := dtlsListener{Listener: l}.Accept()
+	conn, err := dtlsListener{Listener: l, limiter: newConnLimiter("test-dtls-deadline", ListenOptions{})}.Accept()
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))

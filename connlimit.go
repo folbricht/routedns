@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"context"
+	"errors"
 	"expvar"
 	"net"
 	"net/netip"
@@ -20,9 +21,10 @@ const defaultMaxConnections = 500
 // too many, the client with the most loses its oldest one. New connections are
 // always accepted, or a single client could lock out all others.
 type connLimiter struct {
-	id  string
-	max int
-	err *expvar.Map
+	id         string
+	max        int
+	allowedNet []*net.IPNet
+	err        *expvar.Map
 
 	mu      sync.Mutex
 	count   int
@@ -43,11 +45,29 @@ func newConnLimiter(id string, opt ListenOptions) *connLimiter {
 		limit = defaultMaxConnections
 	}
 	return &connLimiter{
-		id:      id,
-		max:     limit,
-		err:     getVarMap("listener", id, "error"),
-		clients: make(map[netip.Prefix][]*limitedConn),
+		id:         id,
+		max:        limit,
+		allowedNet: opt.AllowedNet,
+		err:        getVarMap("listener", id, "error"),
+		clients:    make(map[netip.Prefix][]*limitedConn),
 	}
+}
+
+// allowed returns false for connections from clients outside of the allowed networks.
+func (l *connLimiter) allowed(addr net.Addr) bool {
+	var ip net.IP
+	switch addr := addr.(type) {
+	case *net.TCPAddr:
+		ip = addr.IP
+	case *net.UDPAddr:
+		ip = addr.IP
+	}
+	if isAllowed(l.allowedNet, ip) {
+		return true
+	}
+	l.err.Add("acl", 1)
+	Log.Debug("refusing connection", "id", l.id, "client", addr)
+	return false
 }
 
 // add a new connection. The returned function has to be called when it's closed.
@@ -138,12 +158,18 @@ type limitedTCPListener struct {
 }
 
 func (l *limitedTCPListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if !l.limiter.allowed(conn.RemoteAddr()) {
+			conn.Close()
+			continue
+		}
+		remove := l.limiter.add(conn.RemoteAddr(), func() { conn.Close() })
+		return &limitedTCPConn{TCPConn: conn.(*net.TCPConn), remove: remove, writeTimeout: l.writeTimeout}, nil
 	}
-	remove := l.limiter.add(conn.RemoteAddr(), func() { conn.Close() })
-	return &limitedTCPConn{TCPConn: conn.(*net.TCPConn), remove: remove, writeTimeout: l.writeTimeout}, nil
 }
 
 // listenerWriteTimeout is the time a client has to receive what is sent to it.
@@ -217,11 +243,19 @@ func (l *limitedHTTP3Listener) Accept(ctx context.Context) (*quic.Conn, error) {
 }
 
 // newQUICTransport returns a transport for a listener with limited connections.
+// Clients that aren't allowed are refused before the handshake.
+//
 // If many are open, clients have to confirm their address before a new one is
 // accepted. Connections from forged addresses could replace others otherwise.
 func newQUICTransport(conn *net.UDPConn, limiter *connLimiter) *quic.Transport {
 	return &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: func(net.Addr) bool { return limiter.busy() },
+		ConnContext: func(ctx context.Context, client *quic.ClientInfo) (context.Context, error) {
+			if !limiter.allowed(client.RemoteAddr) {
+				return nil, errors.New("client not allowed")
+			}
+			return ctx, nil
+		},
 	}
 }

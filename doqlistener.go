@@ -174,12 +174,6 @@ func (s *DoQListener) handleConnection(connection *quic.Conn, limiter *connLimit
 	// No query yet, so this logger carries only the connection context.
 	log := logger(s.id, nil, ci)
 
-	if !isAllowed(s.opt.AllowedNet, ci.SourceIP) {
-		log.Debug("rejecting incoming connection")
-		s.metrics.drop.Add(1)
-		_ = connection.CloseWithError(DOQUnspecifiedError, "")
-		return
-	}
 	log.Debug("accepting incoming connection")
 	limiter.addQUIC(connection, DOQExcessiveLoad)
 	s.metrics.connection.Add(1)
