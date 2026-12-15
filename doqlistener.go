@@ -17,6 +17,14 @@ import (
 	quic "github.com/quic-go/quic-go"
 )
 
+// Amount of data that clients can send on a stream or a connection of a QUIC
+// listener before it's read. It can take up 200 times the memory if it arrives in
+// small pieces. A stream can hold the largest query.
+const (
+	quicStreamWindow     = 2 + dns.MaxMsgSize
+	quicConnectionWindow = 2 * quicStreamWindow
+)
+
 // DoQListener is a DNS listener/server for QUIC.
 type DoQListener struct {
 	id        string
@@ -91,9 +99,13 @@ func (s *DoQListener) Start() error {
 	}
 	transport := &quic.Transport{Conn: udpConn}
 	ln, err := transport.ListenEarly(s.opt.TLSConfig, &quic.Config{
-		Allow0RTT:             true,
-		MaxIdleTimeout:        5 * time.Minute,
-		MaxIncomingUniStreams: -1, // Not used in DoQ
+		Allow0RTT:                      true,
+		MaxIdleTimeout:                 5 * time.Minute,
+		MaxIncomingUniStreams:          -1, // Not used in DoQ
+		InitialStreamReceiveWindow:     quicStreamWindow,
+		MaxStreamReceiveWindow:         quicStreamWindow,
+		InitialConnectionReceiveWindow: quicConnectionWindow,
+		MaxConnectionReceiveWindow:     quicConnectionWindow,
 	})
 	if err != nil {
 		udpConn.Close()
@@ -185,7 +197,7 @@ func (s *DoQListener) handleConnection(connection *quic.Conn) {
 
 func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, ci ClientInfo) {
 	// DNS over QUIC uses one stream per query/response.
-	defer stream.Close()
+	defer finishStream(stream)
 
 	// Until the query has been decoded there is nothing to name it by, so
 	// the read and decode failures below are reported with the connection
@@ -203,6 +215,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	if err := binary.Read(stream, binary.BigEndian, &length); err != nil {
 		s.metrics.err.Add("read", 1)
 		log.Warn("failed to read query", "error", err)
+		stream.CancelRead(DOQRequestCancelled)
 		return
 	}
 
@@ -215,6 +228,7 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	if err != nil {
 		s.metrics.err.Add("read", 1)
 		log.Warn("failed to read query", "error", err)
+		stream.CancelRead(DOQRequestCancelled)
 		return
 	}
 
@@ -318,6 +332,22 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 		log.Warn("failed to send response", "error", err)
 	}
 	s.metrics.response.Add(rCode(a), 1)
+}
+
+// finishStream closes a stream in both directions. It counts against the limit of
+// the client until the end of it was received, which can be later than the query.
+// Only clients that don't end it are told to stop sending, others would see an
+// error when they do.
+func finishStream(stream *quic.Stream) {
+	stream.Close()
+	_ = stream.SetReadDeadline(time.Now().Add(time.Second))
+	b := make([]byte, 64)
+	for {
+		if _, err := stream.Read(b); err != nil {
+			break
+		}
+	}
+	stream.CancelRead(DOQNoError)
 }
 
 func (s *DoQListener) String() string {
