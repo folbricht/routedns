@@ -23,8 +23,8 @@ Caches are instantiated with `type = "cache"` in the groups section of the confi
 Options:
 
 - `resolvers` - Array of upstream resolvers, only one is supported.
-- `cache-size` - Max number of responses to cache. Defaults to 0 which means no limit. Deprecated, set limit in the backend instead.
-- `gc-period` - How often (in seconds) expired items are swept out of the cache. Deprecated, set it in the backend instead.
+- `cache-size` - Max number of responses to cache. Defaults to 0 which means no limit. Deprecated, set limit in the backend instead. Not used if the backend has a `size`.
+- `gc-period` - How often (in seconds) expired items are swept out of the cache. Deprecated, set it in the backend instead. Not used if the backend has a `gc-period`.
 - `cache-negative-ttl` - TTL (in seconds) to apply to responses without a SOA. Default: 60. Optional
 - `cache-rcode-max-ttl` - Map of RCODE to max TTL (in seconds) to use for records based on the status code regardless of SOA. Response codes are given in their numerical form: 0 = NOERROR, 1 = FORMERR, 2 = SERVFAIL, 3 = NXDOMAIN, ... See [rfc2929#section-2.3](https://tools.ietf.org/html/rfc2929#section-2.3) for a more complete list. For example `{2 = 60, 3 = 60}` would set a limit on how long SERVFAIL or NXDOMAIN responses can be cached.
 - `cache-answer-shuffle` - Specifies a method for changing the order of cached A/AAAA answer records. Possible values `random` or `round-robin`. Defaults to static responses if not set. `round-robin` has to remember how far it has rotated each answer, which it does for the most recent 10,000 questions of each cache; a question that falls out of that starts its rotation again.
