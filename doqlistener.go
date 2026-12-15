@@ -91,8 +91,9 @@ func (s *DoQListener) Start() error {
 	}
 	transport := &quic.Transport{Conn: udpConn}
 	ln, err := transport.ListenEarly(s.opt.TLSConfig, &quic.Config{
-		Allow0RTT:      true,
-		MaxIdleTimeout: 5 * time.Minute,
+		Allow0RTT:             true,
+		MaxIdleTimeout:        5 * time.Minute,
+		MaxIncomingUniStreams: -1, // Not used in DoQ
 	})
 	if err != nil {
 		udpConn.Close()

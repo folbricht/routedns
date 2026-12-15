@@ -115,7 +115,7 @@ func (s *AdminListener) startQUIC() error {
 	}
 	transport := &quic.Transport{Conn: udpConn}
 	tlsConf := http3.ConfigureTLSConfig(s.opt.TLSConfig)
-	quicLn, err := transport.ListenEarly(tlsConf, &quic.Config{})
+	quicLn, err := transport.ListenEarly(tlsConf, &quic.Config{MaxIncomingUniStreams: http3MaxUniStreams})
 	if err != nil {
 		udpConn.Close()
 		return err
