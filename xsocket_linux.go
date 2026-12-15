@@ -216,14 +216,18 @@ func dialXSocket(path, network, address string, opts SocketOptions, localAddr ne
 }
 
 // setupListenSocket applies socket options (before bind) and the defaults the
-// Go net package sets on listening sockets: SO_REUSEADDR, and for IPv6 sockets
-// the IPV6_V6ONLY flag matching the requested network family.
+// Go net package sets on listening sockets: SO_REUSEADDR for TCP, and for IPv6
+// sockets the IPV6_V6ONLY flag matching the requested network family. With UDP,
+// SO_REUSEADDR would allow other users to bind the same address and receive the
+// packets.
 func setupListenSocket(fd, domain int, network string, opts SocketOptions) error {
 	if err := opts.applyToFd(uintptr(fd)); err != nil {
 		return err
 	}
-	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
-		return os.NewSyscallError("setsockopt SO_REUSEADDR", err)
+	if strings.HasPrefix(network, "tcp") {
+		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+			return os.NewSyscallError("setsockopt SO_REUSEADDR", err)
+		}
 	}
 	if domain == unix.AF_INET6 {
 		v6only := 0

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -158,6 +159,15 @@ func TestListenUDPXSocket(t *testing.T) {
 		t.Fatalf("listenUDPXSocket: %v", err)
 	}
 	defer conn.Close()
+
+	// No other socket can take over the address
+	reuse := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1) })
+	}}
+	if other, err := reuse.ListenPacket(t.Context(), "udp", conn.LocalAddr().String()); err == nil {
+		other.Close()
+		t.Fatal("address can be bound by another socket")
+	}
 
 	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
 	if err != nil {
