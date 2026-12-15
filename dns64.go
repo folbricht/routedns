@@ -116,14 +116,23 @@ func (r *DNS64) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	aQuery := q.Copy()
 	aQuery.Question[0].Qtype = dns.TypeA
 
+	// If this fails, the response has to be a failure as well. NODATA would mean that
+	// there are no A records either, and be cached for longer (RFC 6147 Section 5.1.6).
 	aAnswer, err := r.resolver.Resolve(aQuery, ci)
 	if err != nil {
 		r.metrics.err.Add(1)
-		return answer, nil // Return original NODATA on error
+		return nil, err
 	}
-	if aAnswer == nil || aAnswer.Rcode != dns.RcodeSuccess {
+	if aAnswer == nil {
+		return nil, nil
+	}
+	if aAnswer.Rcode == dns.RcodeNameError {
 		r.metrics.passthru.Add(1)
 		return answer, nil // Return original NODATA
+	}
+	if aAnswer.Rcode != dns.RcodeSuccess {
+		r.metrics.err.Add(1)
+		return responseWithCode(q, aAnswer.Rcode), nil
 	}
 
 	// Synthesize AAAA records from A records

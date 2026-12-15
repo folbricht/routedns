@@ -282,29 +282,48 @@ func TestDNS64PassthroughAAAA(t *testing.T) {
 	}
 }
 
+// If the A query fails, it's not known if the name has addresses.
 func TestDNS64AFallbackError(t *testing.T) {
-	upstream := &TestResolver{
-		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-			if q.Question[0].Qtype == dns.TypeAAAA {
-				a := new(dns.Msg)
-				a.SetReply(q)
-				return a, nil
-			}
-			// A fallback returns an error
-			return nil, errors.New("upstream failure")
-		},
+	failure := errors.New("upstream failure")
+	tests := map[string]struct {
+		rcode int // Of the response to the A query, -1 for none
+		err   error
+		want  int
+	}{
+		"error":    {-1, failure, -1},
+		"dropped":  {-1, nil, -1},
+		"servfail": {dns.RcodeServerFailure, nil, dns.RcodeServerFailure},
+		"refused":  {dns.RcodeRefused, nil, dns.RcodeRefused},
+		"nxdomain": {dns.RcodeNameError, nil, dns.RcodeSuccess},
 	}
-	d, err := NewDNS64("test", upstream, DNS64Options{})
-	require.NoError(t, err)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					if q.Question[0].Qtype == dns.TypeAAAA {
+						return responseWithCode(q, dns.RcodeSuccess), nil
+					}
+					if test.rcode < 0 {
+						return nil, test.err
+					}
+					return responseWithCode(q, test.rcode), nil
+				},
+			}
+			d, err := NewDNS64("test", upstream, DNS64Options{})
+			require.NoError(t, err)
 
-	q := new(dns.Msg)
-	q.SetQuestion("example.com.", dns.TypeAAAA)
-	a, err := d.Resolve(q, ClientInfo{})
-	require.NoError(t, err)
-	// Should return the original NODATA response, not an error
-	require.NotNil(t, a)
-	require.Equal(t, dns.RcodeSuccess, a.Rcode)
-	require.Empty(t, a.Answer)
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeAAAA)
+			a, err := d.Resolve(q, ClientInfo{})
+			require.Equal(t, test.err, err)
+			if test.want < 0 {
+				require.Nil(t, a)
+				return
+			}
+			require.Equal(t, test.want, a.Rcode)
+			require.Equal(t, q.Question, a.Question)
+		})
+	}
 }
 
 func TestDNS64NoARecordsEither(t *testing.T) {
