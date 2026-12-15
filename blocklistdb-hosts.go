@@ -150,15 +150,13 @@ func (m *HostsDB) Reload() (BlocklistDB, error) {
 func (m *HostsDB) Match(msg *dns.Msg) ([]net.IP, []string, *BlocklistMatch, bool) {
 	q := msg.Question[0]
 	if q.Qtype == dns.TypePTR {
-		names, ok := m.ptrMap[strings.ToLower(q.Name)]
-		if !ok {
-			return nil, nil, nil, false
+		if names, ok := m.ptrMap[strings.ToLower(q.Name)]; ok {
+			var rule string
+			if len(names) > 0 {
+				rule = names[0]
+			}
+			return nil, names, &BlocklistMatch{List: m.name, Rule: rule}, true
 		}
-		var rule string
-		if len(names) > 0 {
-			rule = names[0]
-		}
-		return nil, names, &BlocklistMatch{List: m.name, Rule: rule}, true
 	}
 
 	var buf [maxDomainName]byte
