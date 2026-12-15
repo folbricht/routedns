@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -293,6 +294,71 @@ func TestDoQListenerIncompleteQuery(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, b)
 	require.Zero(t, upstream.HitCount())
+}
+
+// Streams are available again once the query on them is done, even if the client
+// ends them later or never.
+func TestDoQListenerFinishesStreams(t *testing.T) {
+	const maxStreams = 100 // Default in quic-go
+	addr := startTestListener(t, "doq", ListenOptions{}, false, new(TestResolver))
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	p, err := q.Pack()
+	require.NoError(t, err)
+	query := append(binary.BigEndian.AppendUint16(nil, uint16(len(p))), p...)
+
+	for name, finish := range map[string]func(*quic.Stream) error{
+		"late end": (*quic.Stream).Close,
+		"no end":   func(*quic.Stream) error { return nil },
+		"more data": func(stream *quic.Stream) error {
+			_, err := stream.Write(query)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connection, err := quic.DialAddr(t.Context(), addr, doqTestClientConfig(t), nil)
+			require.NoError(t, err)
+			defer connection.CloseWithError(0, "")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			for range 2 * maxStreams {
+				stream, err := connection.OpenStreamSync(ctx)
+				require.NoError(t, err)
+				_, err = stream.Write(query)
+				require.NoError(t, err)
+				_, err = io.ReadAll(stream)
+				require.NoError(t, err)
+				require.NoError(t, finish(stream))
+			}
+		})
+	}
+}
+
+// Clients can't send more than a query on a stream before it's read.
+func TestDoQListenerReceiveWindow(t *testing.T) {
+	release := make(chan struct{})
+	addr := startTestListener(t, "doq", ListenOptions{}, false, &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			<-release
+			return q, nil
+		},
+	})
+	defer close(release)
+	connection, err := quic.DialAddr(t.Context(), addr, doqTestClientConfig(t), nil)
+	require.NoError(t, err)
+	defer connection.CloseWithError(0, "")
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	p, err := q.Pack()
+	require.NoError(t, err)
+
+	stream, err := connection.OpenStreamSync(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, stream.SetWriteDeadline(time.Now().Add(200*time.Millisecond)))
+	b := append(binary.BigEndian.AppendUint16(nil, uint16(len(p))), p...)
+	n, err := stream.Write(append(b, make([]byte, 1<<20)...))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	require.Less(t, n, 2*quicStreamWindow)
 }
 
 // earlyDataRelay is a UDP proxy that can silence the server. Everything the
