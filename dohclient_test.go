@@ -2,8 +2,11 @@ package rdns
 
 import (
 	"context"
+	"crypto/tls"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +217,62 @@ func TestDoHClientResponseSizeLimit(t *testing.T) {
 			default:
 				require.Error(t, err)
 			}
+		})
+	}
+}
+
+// The HTTP header of a response is limited as well, with all transports and in the
+// ODoH proxy.
+func TestDoHResponseHeaderSizeLimit(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size, err := strconv.Atoi(r.URL.Query().Get("size"))
+		require.NoError(t, err)
+		for range size / 1024 {
+			w.Header().Add("a", strings.Repeat("a", 1024))
+		}
+	})
+	srv := httptest.NewUnstartedServer(handler)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	serverConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
+	require.NoError(t, err)
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	h3 := &http3.Server{Handler: handler, TLSConfig: http3.ConfigureTLSConfig(serverConfig)}
+	go h3.Serve(conn)
+	defer h3.Close()
+	h3URL := "https://" + conn.LocalAddr().String()
+
+	insecure := func() *tls.Config { return &tls.Config{InsecureSkipVerify: true} }
+	transport := func(url string, opt DoHClientOptions) http.RoundTripper {
+		opt.TLSConfig = insecure()
+		c, err := NewDoHClient("test-doh-header", url, opt)
+		require.NoError(t, err)
+		return c.client.Transport
+	}
+	l, err := NewODoHListener("test-odoh-header", "", ODoHListenerOptions{TLSConfig: new(tls.Config), OdohMode: "proxy"}, new(TestResolver))
+	require.NoError(t, err)
+	proxy := l.proxyClient.Transport.(*http.Transport)
+	proxy.TLSClientConfig = insecure()
+
+	for name, test := range map[string]struct {
+		url       string
+		transport http.RoundTripper
+	}{
+		"tcp":             {srv.URL, transport(srv.URL, DoHClientOptions{})},
+		"quic":            {h3URL, transport(h3URL, DoHClientOptions{Transport: "quic"})},
+		"quic dual-stack": {h3URL, transport(h3URL, DoHClientOptions{Transport: "quic", LocalAddrV4: net.IPv4(127, 0, 0, 1), LocalAddrV6: net.IPv6loopback})},
+		"odoh proxy":      {srv.URL, proxy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &http.Client{Transport: test.transport, Timeout: 5 * time.Second}
+			resp, err := c.Get(test.url + "/?size=32768")
+			require.NoError(t, err)
+			resp.Body.Close()
+			_, err = c.Get(test.url + "/?size=131072")
+			require.Error(t, err)
 		})
 	}
 }
