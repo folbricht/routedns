@@ -127,6 +127,29 @@ func TestValidateLimitsLookups(t *testing.T) {
 	require.Equal(t, 5, count) // DNSKEY of the two zones, DS of three names
 }
 
+// TestLastNLabels: this is called for every parent of the names in a response, so
+// it must not process the whole name each time.
+func TestLastNLabels(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		n    int
+		want string
+	}{
+		{"www.Example.com.", 0, "."},
+		{"www.Example.com.", 2, "Example.com."},
+		{"www.Example.com", 2, "Example.com."},
+		{"www.Example.com.", 3, "www.example.com."},
+		{"www.Example.com.", 4, "www.example.com."},
+		{`a\.b.c\\.com.`, 2, `c\\.com.`},
+		{`a\.b.c\\.com.`, 3, `a\.b.c\\.com.`},
+		{".", 1, "."},
+	} {
+		require.Equal(t, test.want, lastNLabels(test.name, test.n), "%s %d", test.name, test.n)
+	}
+	name := strings.Repeat("a.", 120)
+	require.Zero(t, testing.AllocsPerRun(10, func() { lastNLabels(name, 60) }))
+}
+
 // TestValidateLimitsAliases: a DNAME can make the name longer every time it's
 // applied. That must stop once it's no longer a valid name.
 func TestValidateLimitsAliases(t *testing.T) {
