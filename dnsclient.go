@@ -88,7 +88,7 @@ func (d *DNSClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		slog.String("upstream-protocol", d.net),
 	)
 
-	setUDPSize(q, d.opt.UDPSize)
+	setUDPSize(q, d.opt.UDPSize, udpReadBufferSize)
 
 	// Remove padding before sending over the wire in plain
 	stripPadding(q)
@@ -98,6 +98,9 @@ func (d *DNSClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 func (d *DNSClient) String() string {
 	return d.id
 }
+
+// The rest of a response that doesn't fit is lost.
+const udpReadBufferSize = 4096
 
 // GenericDNSClient is a workaround for dns.Client not supporting custom dialers
 // (only *net.Dialer) which prevents the use of proxies. It implements the same
@@ -143,7 +146,7 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 
 	var (
 		conn = &dns.Conn{
-			UDPSize: 4096,
+			UDPSize: udpReadBufferSize,
 		}
 		err error
 	)

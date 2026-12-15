@@ -136,7 +136,7 @@ func (d *DTLSClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		"upstream-protocol", "dtls",
 	)
 
-	setUDPSize(q, d.opt.UDPSize)
+	setUDPSize(q, d.opt.UDPSize, dtlsReadBufferSize-2) // Responses have a 2-byte prefix
 
 	// Add padding to the query before sending over TLS
 	padQuery(q)

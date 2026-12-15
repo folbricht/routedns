@@ -2,8 +2,10 @@ package rdns
 
 import (
 	"net"
+	"strings"
 	"testing"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,6 +87,34 @@ func TestResolveEndpointAddr(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := resolveEndpointAddr(tt.address)
 			tt.checkFn(t, result)
+		})
+	}
+}
+
+// Clients can't ask for responses that are larger than what can be received from upstream.
+func TestClientUDPSizeLimit(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetReply(q)
+		for range 60 {
+			a.Answer = append(a.Answer, &dns.TXT{
+				Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET},
+				Txt: []string{strings.Repeat("a", 200)},
+			})
+		}
+		return a, nil
+	}}
+	for _, protocol := range []string{"udp", "dtls"} {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeTXT)
+			q.SetEdns0(dns.MaxMsgSize-1, false)
+			a, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.True(t, a.Truncated)
+			require.NotEmpty(t, a.Answer)
 		})
 	}
 }
