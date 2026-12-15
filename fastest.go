@@ -23,7 +23,7 @@ func NewFastest(id string, resolvers ...Resolver) *Fastest {
 }
 
 // Resolve a DNS query by sending it to all resolvers and returning the fastest
-// non-error response
+// successful response
 func (r *Fastest) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log := logger(r.id, q, ci)
 
@@ -50,7 +50,7 @@ func (r *Fastest) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	var i int
 	for resolverResponse := range responseCh {
 		resolver, a, err := resolverResponse.r, resolverResponse.a, resolverResponse.err
-		if err == nil && (a == nil || a.Rcode != dns.RcodeServerFailure) { // Return immediately if successful
+		if err == nil && isSuccessResponse(a, true, false) { // Return immediately if successful
 			log.Debug("using response from resolver", "resolver", resolver.String())
 			return a, err
 		}
