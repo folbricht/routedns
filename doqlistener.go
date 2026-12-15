@@ -97,7 +97,8 @@ func (s *DoQListener) Start() error {
 	if err != nil {
 		return err
 	}
-	transport := &quic.Transport{Conn: udpConn}
+	limiter := newConnLimiter(s.id, s.opt.ListenOptions)
+	transport := newQUICTransport(udpConn, limiter)
 	ln, err := transport.ListenEarly(s.opt.TLSConfig, &quic.Config{
 		Allow0RTT:                      true,
 		MaxIdleTimeout:                 5 * time.Minute,
@@ -132,7 +133,7 @@ func (s *DoQListener) Start() error {
 			continue
 		}
 		s.log.Debug("started connection")
-		go func() { s.handleConnection(connection) }()
+		go func() { s.handleConnection(connection, limiter) }()
 	}
 }
 
@@ -155,7 +156,7 @@ func (s *DoQListener) Stop() error {
 	return err
 }
 
-func (s *DoQListener) handleConnection(connection *quic.Conn) {
+func (s *DoQListener) handleConnection(connection *quic.Conn, limiter *connLimiter) {
 	tlsServerName := connection.ConnectionState().TLS.ServerName
 
 	ci := ClientInfo{
@@ -180,6 +181,7 @@ func (s *DoQListener) handleConnection(connection *quic.Conn) {
 		return
 	}
 	log.Debug("accepting incoming connection")
+	limiter.addQUIC(connection, DOQExcessiveLoad)
 	s.metrics.connection.Add(1)
 
 	for {

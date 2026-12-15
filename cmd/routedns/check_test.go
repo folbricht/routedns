@@ -384,6 +384,32 @@ resolver = "upstream"
 	}
 }
 
+// UDP listeners have no connections to limit.
+func TestCheckMaxConnections(t *testing.T) {
+	for _, test := range []struct{ protocol, limit, err string }{
+		{"tcp", "100", ""},
+		{"tcp", "-1", "must not be negative"},
+		{"udp", "100", "not supported by the udp protocol"},
+	} {
+		err := check(t, `
+[resolvers.upstream]
+address = "8.8.8.8:53"
+protocol = "udp"
+
+[listeners.local]
+address = "127.0.0.1:5399"
+protocol = "`+test.protocol+`"
+resolver = "upstream"
+max-connections = `+test.limit+`
+`)
+		if test.err == "" {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, test.err)
+	}
+}
+
 // A listener that asks for both a key and client certificates cannot work.
 func TestCheckPSKWithMutualTLS(t *testing.T) {
 	err := check(t, `

@@ -95,7 +95,7 @@ func (s *AdminListener) startTCP() error {
 	s.httpServer = httpServer
 	s.mu.Unlock()
 
-	ln, err := ListenInNetNS(context.Background(), s.opt.NetNS, "tcp", s.addr, s.opt.SocketOptions)
+	ln, err := listenTCP(s.id, "tcp", s.addr, s.opt.ListenOptions)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,8 @@ func (s *AdminListener) startQUIC() error {
 	if err != nil {
 		return err
 	}
-	transport := &quic.Transport{Conn: udpConn}
+	limiter := newConnLimiter(s.id, s.opt.ListenOptions)
+	transport := newQUICTransport(udpConn, limiter)
 	tlsConf := http3.ConfigureTLSConfig(s.opt.TLSConfig)
 	quicLn, err := transport.ListenEarly(tlsConf, &quic.Config{MaxIncomingUniStreams: http3MaxUniStreams})
 	if err != nil {
@@ -125,7 +126,6 @@ func (s *AdminListener) startQUIC() error {
 		Handler:           deadlineHandler(adminServerTimeout, s.handler),
 		QUICConfig:        &quic.Config{},
 		ReadHeaderTimeout: adminServerTimeout,
-		IdleTimeout:       adminServerTimeout,
 		MaxHeaderBytes:    maxHTTPHeaderSize,
 	}
 	s.mu.Lock()
@@ -133,7 +133,7 @@ func (s *AdminListener) startQUIC() error {
 	s.quicTransport = transport
 	s.quicConn = udpConn
 	s.mu.Unlock()
-	return quicServer.ServeListener(quicLn)
+	return quicServer.ServeListener(&limitedHTTP3Listener{EarlyListener: quicLn, limiter: limiter})
 }
 
 // Stop the server.

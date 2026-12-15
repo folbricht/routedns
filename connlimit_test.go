@@ -1,0 +1,149 @@
+package rdns
+
+import (
+	"crypto/tls"
+	"errors"
+	"net"
+	"os"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/pion/dtls/v4"
+	quic "github.com/quic-go/quic-go"
+	"github.com/stretchr/testify/require"
+)
+
+// If there are too many connections, the client with the most loses its oldest.
+func TestConnLimiter(t *testing.T) {
+	l := newConnLimiter("test-conn-limiter", ListenOptions{MaxConnections: 4})
+	closed := make(chan string, 10)
+	open := func(name, ip string) func() {
+		return l.add(&net.TCPAddr{IP: net.ParseIP(ip)}, func() { closed <- name })
+	}
+
+	open("a1", "192.0.2.1")
+	open("b1", "2001:db8::1")
+	removeB2 := open("b2", "2001:db8:0:ff::1") // Same /56 as b1
+	open("b3", "2001:db8::1")
+	require.Empty(t, closed)
+	open("c1", "192.0.2.2")
+	require.Equal(t, "b1", <-closed)
+	open("a2", "::ffff:192.0.2.1")
+	require.Equal(t, "a1", <-closed) // a and b have two, a1 is the oldest
+
+	// Closed connections make room for new ones
+	removeB2()
+	removeB2()
+	open("d1", "192.0.2.3")
+	require.Empty(t, closed)
+	require.Equal(t, 4, l.count)
+
+	// All have one, the oldest is closed
+	open("e1", "192.0.2.4")
+	require.Equal(t, "b3", <-closed)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// The limit is used by all protocols that have connections.
+func TestListenerMaxConnections(t *testing.T) {
+	const limit = 3
+	query := []byte{0, 17, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1}
+	tlsConfig := &tls.Config{InsecureSkipVerify: true}
+
+	// Return a function that waits for the connection to be closed
+	dialStream := func(dial func(addr string) (net.Conn, error)) func(*testing.T, string) func(time.Duration) error {
+		return func(t *testing.T, addr string) func(time.Duration) error {
+			conn, err := dial(addr)
+			require.NoError(t, err)
+			t.Cleanup(func() { conn.Close() })
+			return func(timeout time.Duration) error {
+				_ = conn.SetReadDeadline(time.Now().Add(timeout))
+				for {
+					if _, err := conn.Read(make([]byte, 1000)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	dialQUIC := func(protocol string) func(*testing.T, string) func(time.Duration) error {
+		return func(t *testing.T, addr string) func(time.Duration) error {
+			config := tlsConfig.Clone()
+			config.NextProtos = []string{protocol}
+			conn, err := quic.DialAddr(t.Context(), addr, config, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.CloseWithError(0, "") })
+			return func(timeout time.Duration) error {
+				select {
+				case <-conn.Context().Done():
+					return errors.New("closed")
+				case <-time.After(timeout):
+					return os.ErrDeadlineExceeded
+				}
+			}
+		}
+	}
+	tlsDial := func(addr string) (net.Conn, error) { return tls.Dial("tcp", addr, tlsConfig) }
+	protocols := map[string]func(*testing.T, string) func(time.Duration) error{
+		"tcp":      dialStream(func(addr string) (net.Conn, error) { return net.Dial("tcp", addr) }),
+		"dot":      dialStream(tlsDial),
+		"doh":      dialStream(tlsDial),
+		"doh-quic": dialQUIC("h3"),
+		"doq":      dialQUIC("doq"),
+		"dtls": dialStream(func(addr string) (net.Conn, error) {
+			udpAddr, err := net.ResolveUDPAddr("udp", addr)
+			if err != nil {
+				return nil, err
+			}
+			conn, err := dtls.Dial("udp", udpAddr, dtls.WithInsecureSkipVerify(true))
+			if err != nil {
+				return nil, err
+			}
+			_, err = conn.Write(query)
+			return conn, err
+		}),
+	}
+	for protocol, dial := range protocols {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{MaxConnections: limit}, false, new(TestResolver))
+			var waits []func(time.Duration) error
+			for range limit + 1 {
+				waits = append(waits, dial(t, addr))
+				time.Sleep(20 * time.Millisecond)
+			}
+			require.False(t, isTimeout(waits[0](time.Second)))
+			for _, wait := range waits[1:] {
+				require.True(t, isTimeout(wait(50*time.Millisecond)))
+			}
+		})
+	}
+}
+
+// Connections don't use memory after they're closed. They could be used to get
+// around the limit otherwise.
+func TestQUICListenerClosedConnections(t *testing.T) {
+	const connections = 200
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	for listener, protocol := range map[string]string{"doq": "doq", "doh-quic": "h3"} {
+		t.Run(listener, func(t *testing.T) {
+			addr := startTestListener(t, listener, ListenOptions{}, false, new(TestResolver))
+			before := heap()
+			for range connections {
+				conn, err := quic.DialAddr(t.Context(), addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{protocol}}, nil)
+				require.NoError(t, err)
+				require.NoError(t, conn.CloseWithError(0, ""))
+			}
+			require.Eventually(t, func() bool { return heap()-before < connections*10_000 }, 5*time.Second, 100*time.Millisecond)
+		})
+	}
+}

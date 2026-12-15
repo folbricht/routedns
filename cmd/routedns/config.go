@@ -41,6 +41,7 @@ type listener struct {
 	XSocket       string   `toml:"xsocket"`   // xsocket-server Unix socket path; alternative to netns that avoids CAP_SYS_ADMIN
 	FWMark        uint32   `toml:"fwmark"`    // Linux firewall mark (SO_MARK) for the listening socket
 	BindInterface string   `toml:"bind-if"`   // Linux network interface to bind the socket to (SO_BINDTODEVICE)
+	MaxConns      int      `toml:"max-connections"`
 	Frontend      dohFrontend
 }
 

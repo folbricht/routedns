@@ -1,8 +1,9 @@
 package rdns
 
 import (
-	"context"
 	"crypto/tls"
+	"errors"
+	"strings"
 
 	"github.com/miekg/dns"
 )
@@ -51,15 +52,15 @@ func (s DoTListener) Start() error {
 		"id", s.id,
 		"protocol", "dot",
 		"addr", s.Addr)
-	if s.opt.NetNS.isSet() || s.opt.SocketOptions.active() {
-		ln, err := ListenInNetNS(context.Background(), s.opt.NetNS, "tcp", s.Addr, s.opt.SocketOptions)
-		if err != nil {
-			return err
-		}
-		s.Server.Listener = tls.NewListener(ln, s.Server.TLSConfig)
-		return s.ActivateAndServe()
+	if s.TLSConfig == nil || len(s.TLSConfig.Certificates) == 0 && s.TLSConfig.GetCertificate == nil {
+		return errors.New("no server certificate configured")
 	}
-	return s.ListenAndServe()
+	ln, err := listenTCP(s.id, strings.TrimSuffix(s.Net, "-tls"), s.Addr, s.opt.ListenOptions)
+	if err != nil {
+		return err
+	}
+	s.Server.Listener = tls.NewListener(ln, s.Server.TLSConfig)
+	return s.ActivateAndServe()
 }
 
 // Stop the server.
