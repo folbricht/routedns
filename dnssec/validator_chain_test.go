@@ -650,6 +650,9 @@ func genKey(t testing.TB, owner string, flags uint16) (*dns.DNSKEY, crypto.Signe
 	}
 	priv, err := k.Generate(256)
 	require.NoError(t, err)
+	if k.KeyTag() == 0 { // The library refuses to sign with it
+		return genKey(t, owner, flags)
+	}
 	signer, ok := priv.(crypto.Signer)
 	require.True(t, ok, "generated key must implement crypto.Signer")
 	return k, signer
