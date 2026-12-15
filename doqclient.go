@@ -91,7 +91,9 @@ func NewDoQClient(id, endpoint string, opt DoQClientOptions) (*DoQClient, error)
 	}
 
 	// quic-go requires the ServerName be set explicitly
-	tlsConfig.ServerName = host
+	if tlsConfig.ServerName == "" {
+		tlsConfig.ServerName = host
+	}
 
 	// enable TLS session caching for session resumption and 0-RTT
 	if opt.Use0RTT {
