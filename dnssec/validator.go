@@ -31,6 +31,12 @@ const (
 	maxCryptoOps = 256 // Signature verifications and hashes
 )
 
+// Limits on the DNSKEY RRset of a zone, since all of its keys are cached.
+const (
+	maxZoneKeys     = 32
+	maxZoneKeysSize = 16 << 10 // Names and encoded public keys
+)
+
 type Validator struct {
 	ks      *keystore
 	anchors map[string][]*dns.DS
@@ -507,13 +513,18 @@ func (v *validation) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) 
 		return nil, err
 	}
 	var keys []*dns.DNSKEY
+	var size int
 	for _, rr := range rrset {
 		if k, ok := rr.(*dns.DNSKEY); ok && k.Flags&dns.ZONE != 0 && k.Flags&dns.REVOKE == 0 {
 			keys = append(keys, k)
+			size += len(k.Hdr.Name) + len(k.PublicKey)
 		}
 	}
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("%w: no DNSKEY for %s", ErrNoKey, zone)
+	}
+	if len(keys) > maxZoneKeys || size > maxZoneKeysSize {
+		return nil, fmt.Errorf("%w: too many keys for %s", ErrLimitExceeded, zone)
 	}
 
 	// RFC 4035 §5.2: the DNSKEY RRset must be signed by a key that itself

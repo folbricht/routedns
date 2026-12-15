@@ -1,6 +1,7 @@
 package dnssec
 
 import (
+	"encoding/base64"
 	"fmt"
 	"math"
 	"strings"
@@ -16,7 +17,7 @@ import (
 func TestValidateLimitsSignatures(t *testing.T) {
 	env := newSignedChildEnv(t)
 	dnskey := rrsetKey{"child.", dns.TypeDNSKEY}
-	for range 100 {
+	for range maxZoneKeys - 2 {
 		env.answer[dnskey] = append(env.answer[dnskey], env.childZSK)
 	}
 	sig := env.signed(t, "www.child. 300 IN A 192.0.2.1")[1]
@@ -162,6 +163,43 @@ func TestValidateLimitsTTL(t *testing.T) {
 	require.NotNil(t, env.v.ks.getDNSKEY("child."))
 	env.v.ks.now = func() time.Time { return env.now.Add(time.Hour + time.Second) }
 	require.Nil(t, env.v.ks.getDNSKEY("child."))
+}
+
+// TestZoneKeysLimits: a zone can't fill up the cache with more keys than it needs.
+func TestZoneKeysLimits(t *testing.T) {
+	tests := map[string]struct {
+		keys, size int // Added to the 2 keys of the zone
+		valid      bool
+	}{
+		"most keys": {maxZoneKeys - 2, 1, true},
+		"too many":  {maxZoneKeys - 1, 1, false},
+		"large":     {4, maxZoneKeysSize / 8, true},
+		"too large": {4, maxZoneKeysSize / 4, false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			env := newSignedChildEnv(t)
+			ksk, kskPriv := genKey(t, "child.", 257)
+			ds := ksk.ToDS(dns.SHA256)
+			keys := []dns.RR{env.childZSK, ksk}
+			for i := range test.keys {
+				key := *env.childZSK
+				key.PublicKey = base64.StdEncoding.EncodeToString(append(make([]byte, test.size*3/4), byte(i)))
+				keys = append(keys, &key)
+			}
+			env.answer[rrsetKey{"child.", dns.TypeDS}] = []dns.RR{ds, signRRset(t, env.rootZSK, env.rootZSKpriv, env.now, []dns.RR{ds})}
+			env.answer[rrsetKey{"child.", dns.TypeDNSKEY}] = append(keys, signRRset(t, ksk, kskPriv, env.now, keys))
+
+			_, err := env.v.newValidation(nil).buildChainOfTrust("child.")
+			if test.valid {
+				require.NoError(t, err)
+				require.Len(t, env.v.ks.getDNSKEY("child."), test.keys+2)
+			} else {
+				require.ErrorIs(t, err, ErrLimitExceeded)
+				require.Nil(t, env.v.ks.getDNSKEY("child."))
+			}
+		})
+	}
 }
 
 // TestZoneKeysTTL: keys are only trusted because of the DS, so it's the lower TTL
