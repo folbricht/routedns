@@ -139,7 +139,7 @@ Example config files: [load-balance.toml](../cmd/routedns/example-config/load-ba
 
 `type = "fastest"`
 
-This group will send every query to all configured resolvers but only use the fastest (successful) response. Slower responses are discarded. Use sparingly as this increases the overall query load on upstream resolvers.
+This group will send every query to all configured resolvers but only use the fastest (successful) response. Slower responses are discarded. SERVFAIL, REFUSED and NOTIMP are only returned if no resolver has a successful response. Use sparingly as this increases the overall query load on upstream resolvers.
 
 ### Configuration
 
