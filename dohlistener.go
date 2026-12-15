@@ -328,10 +328,10 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if len(q.Question) == 0 {
-		s.metrics.err.Add("noquestion", 1)
-		logger(s.id, q, ci).Warn("dropping query with no Question section")
-		http.Error(w, "no question in query", http.StatusBadRequest)
+	if err := validateQuery(q); err != nil {
+		s.metrics.err.Add("invalidquery", 1)
+		logger(s.id, q, ci).Warn("dropping invalid query", "error", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	// Over HTTP/3 a request can arrive in QUIC 0-RTT data, which is replayable.

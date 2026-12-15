@@ -247,10 +247,10 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	log := logger(s.id, q, ci)
 
-	if len(q.Question) == 0 {
-		metrics.err.Add("noquestion", 1)
-		log.Warn("dropping query with no Question section")
-		http.Error(w, "no question in query", http.StatusBadRequest)
+	if err := validateQuery(q); err != nil {
+		metrics.err.Add("invalidquery", 1)
+		log.Warn("dropping invalid query", "error", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	log.Debug("received query")
