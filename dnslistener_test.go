@@ -79,6 +79,41 @@ func TestDNSListenerCompressesResponses(t *testing.T) {
 	}
 }
 
+// Responses are limited to the size the client allows, also if the listener is limited to
+// one version of IP.
+func TestDNSListenerTruncate(t *testing.T) {
+	for _, network := range []string{"udp", "udp4"} {
+		t.Run(network, func(t *testing.T) {
+			addr, err := getUDPLnAddress()
+			require.NoError(t, err)
+			protocol := make(chan string, 1)
+			upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+				protocol <- ci.Protocol
+				a := new(dns.Msg)
+				a.SetReply(q)
+				for i := range 100 {
+					a.Answer = append(a.Answer, &dns.A{
+						Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET},
+						A:   net.IPv4(192, 0, 2, byte(i)),
+					})
+				}
+				return a, nil
+			}}
+			s := NewDNSListener("test-truncate", addr, network, ListenOptions{}, upstream)
+			go s.Start()
+			defer s.Stop()
+			waitForListener(t, network, addr)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			a, _, err := (&dns.Client{UDPSize: dns.MaxMsgSize - 1}).Exchange(q, addr)
+			require.NoError(t, err)
+			require.True(t, a.Truncated)
+			require.Equal(t, "udp", <-protocol)
+		})
+	}
+}
+
 // The UDP size in a query limits the padding over DTLS, but not over DoT.
 func TestDNSListenerPaddingSize(t *testing.T) {
 	const udpSize = 1232

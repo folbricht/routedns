@@ -43,7 +43,7 @@ func NewDNSListener(id, addr, net string, opt ListenOptions, resolver Resolver) 
 		Server: &dns.Server{
 			Addr:    addr,
 			Net:     net,
-			Handler: listenHandler(id, net, addr, resolver, opt.AllowedNet),
+			Handler: listenHandler(id, strings.TrimRight(net, "46"), addr, resolver, opt.AllowedNet),
 		},
 		opt: opt,
 	}
