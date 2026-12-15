@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -872,8 +873,8 @@ func instantiateGroup(id string, g group, resolvers map[string]rdns.Resolver) er
 					return fmt.Errorf("unsupported cache file-format '%s' in group '%s'", g.Backend.FileFormat, id)
 				}
 				backend = rdns.NewMemoryBackend(rdns.MemoryBackendOptions{
-					Capacity:     g.Backend.Size,
-					GCPeriod:     time.Duration(g.Backend.GCPeriod) * time.Second,
+					Capacity:     cmp.Or(g.Backend.Size, g.CacheSize),
+					GCPeriod:     time.Duration(cmp.Or(g.Backend.GCPeriod, g.GCPeriod)) * time.Second,
 					Filename:     g.Backend.Filename,
 					SaveInterval: time.Duration(g.Backend.SaveInterval) * time.Second,
 					FileFormat:   g.Backend.FileFormat,
