@@ -423,15 +423,15 @@ func (s *roundRobinShuffler) shuffle(msg *dns.Msg) {
 		return
 	}
 
-	// Rotate the A/AAAA record pointers
-	shiftBy := s.next(lruKeyFromQuery(msg)) % uint64(len(aRecords))
-	shiftBy++
-	for i := uint64(0); i < shiftBy; i++ {
-		last := *aRecords[len(aRecords)-1]
-		for j := len(aRecords) - 1; j > 0; j-- {
-			*aRecords[j] = *aRecords[j-1]
-		}
-		*aRecords[0] = last
+	// Rotate the A/AAAA records
+	n := uint64(len(aRecords))
+	shiftBy := s.next(lruKeyFromQuery(msg))%n + 1
+	rotated := make([]dns.RR, n)
+	for i, rr := range aRecords {
+		rotated[(uint64(i)+shiftBy)%n] = *rr
+	}
+	for i, rr := range aRecords {
+		*rr = rotated[i]
 	}
 }
 
