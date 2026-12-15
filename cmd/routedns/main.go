@@ -376,6 +376,12 @@ func run(opt options, args []string) error {
 		if (l.PSK != "" || l.PSKIdentity != "") && l.Protocol != "dtls" {
 			return fmt.Errorf("listener '%s': psk and psk-identity are only supported by the dtls protocol", id)
 		}
+		if l.MaxConns < 0 {
+			return fmt.Errorf("listener '%s': max-connections must not be negative", id)
+		}
+		if l.MaxConns != 0 && l.Protocol == "udp" {
+			return fmt.Errorf("listener '%s': max-connections is not supported by the udp protocol", id)
+		}
 
 		netns, err := buildNetNS(l.NetNS, l.XSocket)
 		if err != nil {
@@ -383,9 +389,10 @@ func run(opt options, args []string) error {
 		}
 
 		opt := rdns.ListenOptions{
-			AllowedNet:    allowedNet,
-			NetNS:         netns,
-			SocketOptions: rdns.SocketOptions{FWMark: l.FWMark, BindInterface: l.BindInterface},
+			AllowedNet:     allowedNet,
+			NetNS:          netns,
+			SocketOptions:  rdns.SocketOptions{FWMark: l.FWMark, BindInterface: l.BindInterface},
+			MaxConnections: l.MaxConns,
 		}
 
 		var build func() (rdns.Listener, error)

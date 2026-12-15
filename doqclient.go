@@ -21,6 +21,7 @@ import (
 const (
 	DOQNoError          = 0x00
 	DOQRequestCancelled = 0x03
+	DOQExcessiveLoad    = 0x04
 	DOQUnspecifiedError = 0x05
 )
 

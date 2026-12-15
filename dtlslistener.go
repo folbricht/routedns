@@ -55,7 +55,7 @@ func (s *DTLSListener) Start() error {
 		conn.Close()
 		return err
 	}
-	s.Server.Listener = dtlsListener{listener}
+	s.Server.Listener = dtlsListener{Listener: listener, limiter: newConnLimiter(s.id, s.opt.ListenOptions)}
 	return s.Server.ActivateAndServe()
 }
 
@@ -73,6 +73,7 @@ func (s *DTLSListener) String() string {
 // supports partial reads.
 type dtlsListener struct {
 	net.Listener
+	limiter *connLimiter
 }
 
 func (l dtlsListener) Accept() (net.Conn, error) {
@@ -80,7 +81,30 @@ func (l dtlsListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dtlsConn{Conn: conn.(*dtls.Conn)}, nil
+	return &limitedDTLSConn{dtlsConn: &dtlsConn{Conn: conn.(*dtls.Conn)}, limiter: l.limiter}, nil
+}
+
+// limitedDTLSConn counts for the connection limit of the listener once the first
+// query was received. The address of the client can be forged before.
+type limitedDTLSConn struct {
+	*dtlsConn
+	limiter *connLimiter
+	remove  func()
+}
+
+func (c *limitedDTLSConn) Read(b []byte) (int, error) {
+	n, err := c.dtlsConn.Read(b)
+	if err == nil && c.remove == nil {
+		c.remove = c.limiter.add(c.RemoteAddr(), func() { c.dtlsConn.Close() })
+	}
+	return n, err
+}
+
+func (c *limitedDTLSConn) Close() error {
+	if c.remove != nil {
+		c.remove()
+	}
+	return c.dtlsConn.Close()
 }
 
 // dtlsConn wraps a dtls.Conn to support partial read operations. While
