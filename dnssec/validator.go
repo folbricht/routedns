@@ -29,6 +29,7 @@ var (
 const (
 	maxLookups   = 100 // DNS queries
 	maxCryptoOps = 256 // Signature verifications and hashes
+	maxAliases   = 20  // CNAME and DNAME redirections
 )
 
 type Validator struct {
@@ -230,8 +231,8 @@ func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qt
 	related = make(map[rrsetKey]bool)
 	synthesized = make(map[rrsetKey]bool)
 
-	// Bounded by the number of RRsets in case the aliases form a loop
-	for range len(rrsets) + 1 {
+	// Limited in case the aliases form a loop
+	for range maxAliases + 1 {
 		var target string
 		cnameKey := rrsetKey{name: name, rrtype: dns.TypeCNAME}
 		cname := rrsets[cnameKey]
@@ -266,13 +267,17 @@ func (v *Validator) followAliases(rrsets map[rrsetKey][]dns.RR, qname string, qt
 
 // dnameTarget returns the key of the DNAME above name, if there is one in
 // rrsets, and the name it redirects to. Those above the closest trust anchor
-// don't apply to name.
+// don't apply to name. There's no redirect if the new name would be too long
+// (RFC 6672 §2.2).
 func (v *Validator) dnameTarget(rrsets map[rrsetKey][]dns.RR, name string) (rrsetKey, string, bool) {
 	top := max(dns.CountLabel(v.closestAnchor(name, false)), 1)
 	for n := dns.CountLabel(name) - 1; n >= top; n-- {
 		key := rrsetKey{name: lastNLabels(name, n), rrtype: dns.TypeDNAME}
 		if dname := rrsets[key]; len(dname) > 0 {
 			target := strings.TrimSuffix(name, key.name) + dname[0].(*dns.DNAME).Target
+			if _, ok := dns.IsDomainName(target); !ok {
+				break
+			}
 			return key, dns.CanonicalName(target), true
 		}
 	}
