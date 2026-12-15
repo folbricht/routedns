@@ -285,6 +285,10 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	padAnswer(q, a, dns.MaxMsgSize)
 
 	p, bufPtr, err := packToPool(a)
+	if err == nil && len(p) > dns.MaxMsgSize { // Doesn't fit in the length prefix
+		putPackBuf(bufPtr)
+		err = errors.New("response too large")
+	}
 	if err != nil {
 		log.Warn("failed to encode response", "error", err)
 		s.metrics.err.Add("encode", 1)
