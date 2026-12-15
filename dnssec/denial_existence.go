@@ -449,11 +449,11 @@ func lastNLabels(name string, n int) string {
 	if n <= 0 {
 		return "."
 	}
-	labels := dns.SplitDomainName(name)
-	if n >= len(labels) {
+	i, _ := dns.PrevLabel(name, n)
+	if i == 0 { // It doesn't have more than n labels
 		return dns.CanonicalName(name)
 	}
-	return dns.Fqdn(strings.Join(labels[len(labels)-n:], "."))
+	return dns.Fqdn(name[i:])
 }
 
 // canonicalNameCmp compares two domain names in DNSSEC canonical order
