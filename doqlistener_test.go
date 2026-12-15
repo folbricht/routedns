@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -256,6 +257,42 @@ func TestDoQListenerLargeAnswer(t *testing.T) {
 	a := new(dns.Msg)
 	require.NoError(t, a.Unpack(body))
 	require.Len(t, a.Answer, records)
+}
+
+// Memory is only used for data that was received, not for what the length prefix says.
+func TestDoQListenerIncompleteQuery(t *testing.T) {
+	const streams = 100
+	upstream := new(TestResolver)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
+	connection, err := quic.DialAddr(t.Context(), addr, doqTestClientConfig(t), nil)
+	require.NoError(t, err)
+	defer connection.CloseWithError(0, "")
+
+	received := getVarInt("listener", "test-listener-doq", "stream")
+	expected := received.Value() + streams
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var last *quic.Stream
+	for range streams {
+		last, err = connection.OpenStreamSync(t.Context())
+		require.NoError(t, err)
+		_, err = last.Write([]byte{0xff, 0xff, 0})
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool { return received.Value() == expected }, time.Second, time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	require.Less(t, int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(streams*dns.MaxMsgSize/2))
+
+	// The query is dropped if the rest doesn't follow
+	require.NoError(t, last.Close())
+	require.NoError(t, last.SetReadDeadline(time.Now().Add(5*time.Second)))
+	b, err := io.ReadAll(last)
+	require.NoError(t, err)
+	require.Empty(t, b)
+	require.Zero(t, upstream.HitCount())
 }
 
 // earlyDataRelay is a UDP proxy that can silence the server. Everything the
