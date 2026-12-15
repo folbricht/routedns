@@ -110,6 +110,14 @@ func TestHostsDBPTR(t *testing.T) {
 	require.False(t, ok)
 	require.Nil(t, names)
 	require.Nil(t, match)
+
+	// Names in the list are blocked for all types
+	for _, name := range []string{"blocked1.example.com.", "spoofed.example.com."} {
+		msg.SetQuestion(name, dns.TypePTR)
+		_, names, _, ok = m.Match(msg)
+		require.True(t, ok, name)
+		require.Nil(t, names)
+	}
 }
 
 // A hosts list of the shape a blocklist has holds no per-rule allocation, so
