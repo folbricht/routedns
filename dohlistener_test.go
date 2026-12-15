@@ -271,3 +271,48 @@ func TestDeadlineHandler(t *testing.T) {
 		require.Fail(t, "request is still open")
 	}
 }
+
+// Proxies can connect without being in the allowed networks, queries are checked by
+// the address they send.
+func TestDoHListenerAllowedNetProxy(t *testing.T) {
+	_, proxy, err := net.ParseCIDR("127.0.0.0/8")
+	require.NoError(t, err)
+	_, allowed, err := net.ParseCIDR("192.0.2.0/24")
+	require.NoError(t, err)
+	addr, err := getLnAddress()
+	require.NoError(t, err)
+	s, err := NewDoHListener("test-doh-allowed-proxy", addr, DoHListenerOptions{
+		ListenOptions: ListenOptions{AllowedNet: []*net.IPNet{allowed}},
+		HTTPProxyNet:  proxy,
+		NoTLS:         true,
+	}, new(TestResolver))
+	require.NoError(t, err)
+	go s.Start()
+	defer s.Stop()
+	waitForListener(t, "tcp", addr)
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	p, err := q.Pack()
+	require.NoError(t, err)
+	for client, rcode := range map[string]int{
+		"192.0.2.1":    dns.RcodeSuccess,
+		"198.51.100.1": dns.RcodeRefused,
+		"":             dns.RcodeRefused,
+	} {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/dns-query", bytes.NewReader(p))
+		require.NoError(t, err)
+		r.Header.Set("Content-Type", "application/dns-message")
+		if client != "" {
+			r.Header.Set("X-Forwarded-For", client)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		resp.Body.Close()
+		a := new(dns.Msg)
+		require.NoError(t, a.Unpack(b))
+		require.Equal(t, rcode, a.Rcode, client)
+	}
+}

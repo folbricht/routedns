@@ -327,14 +327,14 @@ func TestListenerAllowedNet(t *testing.T) {
 			addr := startTestListener(t, protocol, opt, false, upstream)
 			c := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "")
 
-			// DoQ closes the connection rather than respond to queries
-			if protocol == "doq" {
+			// Only UDP has no connection that can be closed
+			if protocol == "udp" {
+				requireRcode(t, dns.RcodeRefused, c)
+			} else {
 				q := new(dns.Msg)
 				q.SetQuestion("example.com.", dns.TypeA)
 				_, err := c.Resolve(q, ClientInfo{})
-				require.ErrorContains(t, err, "(remote)")
-			} else {
-				requireRcode(t, dns.RcodeRefused, c)
+				require.Error(t, err)
 			}
 			require.Equal(t, 0, upstream.HitCount())
 		})
