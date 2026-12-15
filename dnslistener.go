@@ -115,7 +115,15 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 		metrics.query.Add(1)
 
 		a := new(dns.Msg)
-		if isAllowed(allowedNet, ci.SourceIP) {
+		if !isAllowed(allowedNet, ci.SourceIP) {
+			metrics.err.Add("acl", 1)
+			log.Debug("refusing client ip")
+			a.SetRcode(req, dns.RcodeRefused)
+		} else if err = validateQuery(req); err != nil {
+			metrics.err.Add("invalidquery", 1)
+			log.Warn("rejecting invalid query", "error", err)
+			a.SetRcode(req, dns.RcodeFormatError)
+		} else {
 			log.Debug("forwarding query to resolver", "resolver", r.String())
 			a, err = r.Resolve(req, ci)
 			if err != nil {
@@ -123,10 +131,6 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 				log.Warn("failed to resolve", "error", err)
 				a = servfail(req)
 			}
-		} else {
-			metrics.err.Add("acl", 1)
-			log.Debug("refusing client ip")
-			a.SetRcode(req, dns.RcodeRefused)
 		}
 
 		// A nil response from the resolvers means "drop", close the connection

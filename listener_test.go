@@ -388,8 +388,9 @@ func getUDPLnAddress() (string, error) {
 	return l.LocalAddr().String(), nil
 }
 
-// Responses and messages with more than one question aren't passed on by any listener. Both
-// could affect other clients or get around blocklists, as the message is forwarded as it is.
+// Responses and messages with more than one question or OPT record aren't passed on by any
+// listener. They could affect other clients or get around blocklists and modifiers, as the
+// message is forwarded as it is.
 func TestListenerInvalidQuery(t *testing.T) {
 	valid := new(dns.Msg)
 	valid.SetQuestion("example.com.", dns.TypeA)
@@ -397,6 +398,12 @@ func TestListenerInvalidQuery(t *testing.T) {
 	response.Response = true
 	questions := valid.Copy()
 	questions.Question = append(questions.Question, dns.Question{Name: "blocked.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+
+	opts := valid.Copy()
+	opts.SetEdns0(1232, false)
+	opts.SetEdns0(1232, false)
+	answerOpt := valid.Copy()
+	answerOpt.Answer = opts.Extra[:1]
 
 	upstream := new(TestResolver)
 	doh, err := NewDoHListener("test-doh-invalid", "", DoHListenerOptions{NoTLS: true}, upstream)
@@ -432,9 +439,29 @@ func TestListenerInvalidQuery(t *testing.T) {
 			hits := upstream.HitCount()
 			require.False(t, send(response))
 			require.False(t, send(questions))
+			require.False(t, send(opts))
+			require.False(t, send(answerOpt))
 			require.Equal(t, hits, upstream.HitCount())
 			require.True(t, send(valid))
 			require.Equal(t, hits+1, upstream.HitCount())
+		})
+	}
+}
+
+// The DNS server of these listeners rejects other invalid messages.
+func TestListenerInvalidOPT(t *testing.T) {
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	q.SetEdns0(1232, false)
+	q.SetEdns0(1232, false)
+	for _, protocol := range []string{"udp", "tcp", "dot", "dtls"} {
+		t.Run(protocol, func(t *testing.T) {
+			upstream := new(TestResolver)
+			addr := startTestListener(t, protocol, ListenOptions{}, false, upstream)
+			a, err := newTestClient(t, protocol, addr, "testdata/ca.crt", "", "").Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, dns.RcodeFormatError, a.Rcode)
+			require.Equal(t, 0, upstream.HitCount())
 		})
 	}
 }

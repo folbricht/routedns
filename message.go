@@ -39,14 +39,23 @@ func validateResponseQuestion(q, a *dns.Msg) error {
 }
 
 // validateQuery returns an error if a message from a client isn't a query with a
-// single question. Only needed for listeners that decode messages themselves,
-// the DNS server used by the others doesn't let them through.
+// single question, or if it has OPT records that IsEdns0() doesn't return. The
+// latter are still sent upstream, but nothing else would see them.
 func validateQuery(q *dns.Msg) error {
 	if q.Response {
 		return errors.New("message is a response")
 	}
 	if len(q.Question) != 1 {
 		return fmt.Errorf("expected one question, got %d", len(q.Question))
+	}
+	var opts int
+	for _, rr := range slices.Concat(q.Answer, q.Ns, q.Extra) {
+		if rr.Header().Rrtype == dns.TypeOPT {
+			opts++
+		}
+	}
+	if opts > 1 || opts == 1 && q.IsEdns0() == nil {
+		return errors.New("invalid OPT records")
 	}
 	return nil
 }
