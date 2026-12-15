@@ -1,14 +1,19 @@
 package rdns
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +21,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	quic "github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -380,4 +386,55 @@ func getUDPLnAddress() (string, error) {
 	}
 	defer l.Close()
 	return l.LocalAddr().String(), nil
+}
+
+// Responses and messages with more than one question aren't passed on by any listener. Both
+// could affect other clients or get around blocklists, as the message is forwarded as it is.
+func TestListenerInvalidQuery(t *testing.T) {
+	valid := new(dns.Msg)
+	valid.SetQuestion("example.com.", dns.TypeA)
+	response := valid.Copy()
+	response.Response = true
+	questions := valid.Copy()
+	questions.Question = append(questions.Question, dns.Question{Name: "blocked.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+
+	upstream := new(TestResolver)
+	doh, err := NewDoHListener("test-doh-invalid", "", DoHListenerOptions{NoTLS: true}, upstream)
+	require.NoError(t, err)
+	odoh, err := NewODoHListener("test-odoh-invalid-query", "", ODoHListenerOptions{TLSConfig: new(tls.Config)}, upstream)
+	require.NoError(t, err)
+	addr := startTestListener(t, "doq", ListenOptions{}, false, upstream)
+	doq, err := quic.DialAddr(t.Context(), addr, doqTestClientConfig(t), nil)
+	require.NoError(t, err)
+	defer doq.CloseWithError(0, "")
+
+	listeners := map[string]func(q *dns.Msg) bool{ // Returns true if there is a response
+		"doh": func(q *dns.Msg) bool {
+			p, err := q.Pack()
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			doh.postHandler(w, httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(p)))
+			return w.Code == http.StatusOK
+		},
+		"odoh": func(q *dns.Msg) bool {
+			return postObliviousQuery(t, odoh, q).Code == http.StatusOK
+		},
+		"doq": func(q *dns.Msg) bool {
+			stream := writeDoQQuery(t, doq, q)
+			require.NoError(t, stream.SetReadDeadline(time.Now().Add(5*time.Second)))
+			b, err := io.ReadAll(stream)
+			require.NoError(t, err)
+			return len(b) > 0
+		},
+	}
+	for name, send := range listeners {
+		t.Run(name, func(t *testing.T) {
+			hits := upstream.HitCount()
+			require.False(t, send(response))
+			require.False(t, send(questions))
+			require.Equal(t, hits, upstream.HitCount())
+			require.True(t, send(valid))
+			require.Equal(t, hits+1, upstream.HitCount())
+		})
+	}
 }

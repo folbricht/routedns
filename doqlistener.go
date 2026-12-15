@@ -222,12 +222,9 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 		return
 	}
 	log = logger(s.id, q, ci)
-	// A DNS message with QDCOUNT=0 unpacks cleanly but downstream resolvers
-	// (logger, cache, blocklists) all index `q.Question[0]` unconditionally
-	// and panic on an empty Question slice. Reject these at the listener.
-	if len(q.Question) == 0 {
-		s.metrics.err.Add("noquestion", 1)
-		log.Warn("dropping query with no Question section")
+	if err := validateQuery(q); err != nil {
+		s.metrics.err.Add("invalidquery", 1)
+		log.Warn("dropping invalid query", "error", err)
 		return
 	}
 	log.Debug("received query")

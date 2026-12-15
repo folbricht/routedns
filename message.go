@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -33,6 +34,19 @@ func validateResponseQuestion(q, a *dns.Msg) error {
 	answer := a.Question[0]
 	if !strings.EqualFold(answer.Name, question.Name) || answer.Qclass != question.Qclass || answer.Qtype != question.Qtype {
 		return fmt.Errorf("expected answer for %s, got %s", question.String(), answer.String())
+	}
+	return nil
+}
+
+// validateQuery returns an error if a message from a client isn't a query with a
+// single question. Only needed for listeners that decode messages themselves,
+// the DNS server used by the others doesn't let them through.
+func validateQuery(q *dns.Msg) error {
+	if q.Response {
+		return errors.New("message is a response")
+	}
+	if len(q.Question) != 1 {
+		return fmt.Errorf("expected one question, got %d", len(q.Question))
 	}
 	return nil
 }
