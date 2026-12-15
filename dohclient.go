@@ -37,6 +37,10 @@ const dohTLSHandshakeTimeout = 10 * time.Second
 // upstream from forcing RouteDNS to buffer an arbitrarily large response body.
 const maxDoHResponseSize = 65535 + 512
 
+// maxDoHResponseHeaderSize is the largest HTTP header accepted from an upstream. The
+// default in the HTTP libraries is 10 MB, which can use more than 10 times that in memory.
+const maxDoHResponseHeaderSize = 64 * 1024
+
 // errResponseTooLarge is returned when an upstream HTTP response body exceeds
 // maxDoHResponseSize.
 var errResponseTooLarge = errors.New("upstream response body exceeds maximum size")
@@ -335,6 +339,8 @@ func dohTcpTransport(opt DoHClientOptions) (http.RoundTripper, error) {
 		ResponseHeaderTimeout: 10 * time.Second,
 		IdleConnTimeout:       idleTimeout,
 		Protocols:             new(http.Protocols),
+
+		MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
 	}
 	// With a custom tls.Config, HTTP2 isn't enabled by default in the HTTP
 	// library. Turn it on for this transport.
@@ -465,6 +471,8 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 		TLSClientConfig: tlsConfig,
 		QUICConfig:      quicConfig,
 		Dial:            dialer,
+
+		MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
 	}
 	return tr, nil
 }
@@ -515,6 +523,8 @@ func dohDualStackQuicTransport(opt DoHClientOptions, tlsConfig *tls.Config, quic
 		TLSClientConfig: tlsConfig,
 		QUICConfig:      quicConfig,
 		Dial:            dialer,
+
+		MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
 	}
 	return tr, nil
 }

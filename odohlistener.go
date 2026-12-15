@@ -58,6 +58,9 @@ func NewODoHListener(id, addr string, opt ODoHListenerOptions, resolver Resolver
 		return nil, fmt.Errorf("failed to generate HPKE key pair: %w", err)
 	}
 
+	proxyTransport := http.DefaultTransport.(*http.Transport).Clone()
+	proxyTransport.MaxResponseHeaderBytes = maxDoHResponseHeaderSize
+
 	configSet := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{keyPair.Config})
 	l := &ODoHListener{
 		id:   id,
@@ -68,6 +71,7 @@ func NewODoHListener(id, addr string, opt ODoHListenerOptions, resolver Resolver
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
+			Transport: proxyTransport,
 		},
 		odohKeyPair: keyPair,
 		config:      configSet.Marshal(),
