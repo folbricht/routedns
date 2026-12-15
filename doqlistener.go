@@ -206,9 +206,13 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 		return
 	}
 
-	// Read the raw query
-	b := make([]byte, length)
-	if _, err := io.ReadFull(stream, b); err != nil {
+	// Read the raw query. The buffer grows with the data received, clients can
+	// announce a large query and not send it.
+	b, err := io.ReadAll(io.LimitReader(stream, int64(length)))
+	if err == nil && len(b) < int(length) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
 		s.metrics.err.Add("read", 1)
 		log.Warn("failed to read query", "error", err)
 		return
