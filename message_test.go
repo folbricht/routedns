@@ -17,6 +17,9 @@ func TestSetUDPSize(t *testing.T) {
 		"replaced":               {512, 1232, 1232},
 		"disabled":               {512, 0, 512},
 		"disabled without EDNS0": {0, 0, 0},
+		"added above limit":      {0, 8192, 4096},
+		"replaced above limit":   {512, 8192, 4096},
+		"query above limit":      {8192, 0, 4096},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -25,7 +28,7 @@ func TestSetUDPSize(t *testing.T) {
 			if test.before > 0 {
 				q.SetEdns0(test.before, false)
 			}
-			setUDPSize(q, test.size)
+			setUDPSize(q, test.size, 4096)
 			if test.expected == 0 {
 				require.Empty(t, q.Extra)
 				return

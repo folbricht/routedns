@@ -144,19 +144,23 @@ func copyRRs(rrs []dns.RR) []dns.RR {
 }
 
 // Changes the UDP size in the EDNS0 record, adding an OPT record if there
-// isn't one already. A size of 0 leaves the query alone.
+// isn't one already. A size of 0 keeps the one from the client. In both cases
+// it's reduced to the limit, which is what can be received.
 //
 // The query is modified in place, so the caller has to own it. Both callers are
 // upstream clients working on the copy they made to pack.
-func setUDPSize(q *dns.Msg, size uint16) {
-	if size == 0 {
+func setUDPSize(q *dns.Msg, size, limit uint16) {
+	edns0 := q.IsEdns0()
+	if edns0 == nil {
+		if size > 0 {
+			q.SetEdns0(min(size, limit), false)
+		}
 		return
 	}
-	if edns0 := q.IsEdns0(); edns0 != nil {
-		edns0.SetUDPSize(size)
-	} else {
-		q.SetEdns0(size, false)
+	if size == 0 {
+		size = edns0.UDPSize()
 	}
+	edns0.SetUDPSize(min(size, limit))
 }
 
 // Removes EDNS0 from a response if the query doesn't have it. Clients must not receive it in
