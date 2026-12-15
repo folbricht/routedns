@@ -2,6 +2,8 @@ package rdns
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"io"
 	"net"
@@ -10,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	odoh "github.com/cloudflare/odoh-go"
 	"github.com/miekg/dns"
@@ -277,6 +281,47 @@ func TestODoHListenerProxyResponse(t *testing.T) {
 			require.Equal(t, 1, requests)
 		})
 	}
+}
+
+// Clients choose the target. It can't use up memory or keep requests open.
+func TestODoHListenerProxyLimits(t *testing.T) {
+	requests := map[string]struct {
+		target roundTripFunc
+		status int
+	}{
+		"large response": {func(r *http.Request) (*http.Response, error) {
+			resp := odohTargetResponse(http.StatusOK, ODOH_CONTENT_TYPE)
+			resp.Body = io.NopCloser(io.LimitReader(rand.Reader, 10*maxDoHResponseSize))
+			return resp, nil
+		}, http.StatusBadGateway},
+		"no response": {func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}, http.StatusInternalServerError},
+	}
+	for name, test := range requests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				l := newTestODoHProxy(t, test.target)
+				w := proxyObliviousQuery(l, http.MethodPost, ODOH_CONTENT_TYPE, "target.example.com", "/dns-query")
+				require.Equal(t, test.status, w.Code)
+				require.LessOrEqual(t, time.Since(start), dohServerTimeout)
+			})
+		})
+	}
+
+	// The request ends when the client disconnects
+	synctest.Test(t, func(t *testing.T) {
+		l := newTestODoHProxy(t, requests["no response"].target)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, ODOH_PROXY_PATH+"?targethost=target.example.com&targetpath=/", nil)
+		r.Header.Set("Content-Type", ODOH_CONTENT_TYPE)
+		start := time.Now()
+		l.ODoHproxyHandler(httptest.NewRecorder(), r)
+		require.Equal(t, time.Second, time.Since(start))
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
