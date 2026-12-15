@@ -159,6 +159,9 @@ func (c *Pipeline) start() {
 				}
 				log.Debug("sending query", "qname", qName(query))
 				c.metrics.query.Add(1)
+				// The write blocks if the upstream doesn't read. The reader can't end it, it
+				// leaves closing the connection to the writer.
+				_ = conn.SetWriteDeadline(time.Now().Add(c.idle))
 				if usable, err := writeQuery(conn, query); err != nil {
 					if usable { // Don't fail the other requests as well
 						// Take the request back out of the in-flight queue before
