@@ -374,3 +374,40 @@ func TestDoQListenerDropsNilResponse(t *testing.T) {
 	require.NoError(t, reply.Unpack(body))
 	require.Equal(t, dns.RcodeSuccess, reply.Rcode)
 }
+
+// Clients can only open as many unidirectional streams as the protocol needs.
+func TestQUICListenerUniStreams(t *testing.T) {
+	serverConfig, err := TLSServerConfig("", "testdata/server.crt", "testdata/server.key", false)
+	require.NoError(t, err)
+	adminAddr, err := getUDPLnAddress()
+	require.NoError(t, err)
+	admin, err := NewAdminListener("test-admin-streams", adminAddr, AdminListenerOptions{TLSConfig: serverConfig, Transport: "quic"})
+	require.NoError(t, err)
+	go admin.Start()
+	t.Cleanup(func() { admin.Stop() })
+	waitForListener(t, "udp", adminAddr)
+
+	tests := map[string]struct {
+		addr, proto string
+		limit       int
+	}{
+		"doq":   {startTestListener(t, "doq", ListenOptions{}, false, new(TestResolver)), "doq", 0},
+		"doh":   {startTestListener(t, "doh-quic", ListenOptions{}, false, new(TestResolver)), "h3", http3MaxUniStreams},
+		"admin": {adminAddr, "h3", http3MaxUniStreams},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			tlsConfig := doqTestClientConfig(t)
+			tlsConfig.NextProtos = []string{test.proto}
+			connection, err := quic.DialAddr(t.Context(), test.addr, tlsConfig, nil)
+			require.NoError(t, err)
+			defer connection.CloseWithError(0, "")
+			for range test.limit {
+				_, err := connection.OpenUniStream()
+				require.NoError(t, err)
+			}
+			_, err = connection.OpenUniStream()
+			require.ErrorAs(t, err, new(*quic.StreamLimitReachedError))
+		})
+	}
+}

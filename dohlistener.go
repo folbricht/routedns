@@ -147,6 +147,11 @@ func (s *DoHListener) startTCP() error {
 	return httpServer.ServeTLS(ln, "", "")
 }
 
+// http3MaxUniStreams is the number of unidirectional streams a client can have
+// open on a connection. HTTP/3 needs 3, plus one for streams of an unknown type
+// which are closed right away. The default is 100, and each takes up a goroutine.
+const http3MaxUniStreams = 4
+
 // Start the DoH server with QUIC transport.
 func (s *DoHListener) startQUIC() error {
 	udpAddr, err := net.ResolveUDPAddr("udp", s.addr)
@@ -160,8 +165,9 @@ func (s *DoHListener) startQUIC() error {
 	transport := &quic.Transport{Conn: udpConn}
 	tlsConf := http3.ConfigureTLSConfig(s.opt.TLSConfig)
 	quicLn, err := transport.ListenEarly(tlsConf, &quic.Config{
-		Allow0RTT:      true,
-		MaxIdleTimeout: 5 * time.Minute,
+		Allow0RTT:             true,
+		MaxIdleTimeout:        5 * time.Minute,
+		MaxIncomingUniStreams: http3MaxUniStreams,
 	})
 	if err != nil {
 		udpConn.Close()
