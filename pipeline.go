@@ -101,7 +101,28 @@ func (c *Pipeline) Resolve(q *dns.Msg) (*dns.Msg, error) {
 		return nil, QueryTimeoutError{name}
 	}
 
-	return r.waitFor()
+	if r.err != nil {
+		return nil, r.err
+	}
+
+	// The response is decoded here, not in the reader. A large one would hold up the
+	// responses to other queries.
+	a, err := unpackMsg(r.b, maxResponseSize)
+	if a == nil {
+		c.metrics.err.Add("unpack", 1)
+		return nil, err
+	}
+	if err != nil {
+		// It's possible the response can't be correctly parsed (like a truncated one for
+		// example), but we do have a response. In this case, return it and carry on.
+		Log.Warn("failed to read response", "addr", c.addr, "error", err, "qname", name)
+	}
+	a.Id = r.origID // Fix the query ID in the answer to match the query
+	c.metrics.response.Add(rCode(a), 1)
+	if err := validateResponseQuestion(r.q, a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 // Starts a loop that will wait for queries and open an upstream connection on-demand, writing queries
@@ -169,7 +190,7 @@ func (c *Pipeline) start() {
 						// completes whatever request it finds there; completing a
 						// request twice would panic on the double close of its
 						// done channel. Whoever removes it from the queue owns it.
-						if c.inFlight.get(query) != nil {
+						if c.inFlight.get(query.Id) != nil {
 							req.markDone(nil, err) // fail the request
 						}
 						c.metrics.err.Add("send_query", 1)
@@ -193,7 +214,8 @@ func (c *Pipeline) start() {
 				// a reconnect in that case as well. This does create a very slight race however if the
 				// sender is using the connection right at the time of the timeout in the receiver.
 				_ = conn.SetReadDeadline(time.Now().Add(c.idle))
-				a, err := conn.ReadMsg()
+				var h dns.Header
+				b, err := conn.ReadMsgHeader(&h)
 				if err != nil {
 					switch e := err.(type) {
 					case net.Error:
@@ -214,33 +236,26 @@ func (c *Pipeline) start() {
 							wg.Done()
 							return
 						}
-						// It's possible the response can't be correctly parsed, but we do have a response.
-						// In this case, return it and carry on, don't terminate the connection because we
-						// got a bad packet (like a truncated one for example).
-						if a == nil {
-							c.metrics.err.Add("read", 1)
-							log.Warn("read failed", "error", err)
-							if err == dns.ErrShortRead {
-								switch conn.Conn.(type) {
-								case net.PacketConn, *dtlsConn:
-									continue
-								}
+						c.metrics.err.Add("read", 1)
+						log.Warn("read failed", "error", err)
+						if err == dns.ErrShortRead {
+							switch conn.Conn.(type) {
+							case net.PacketConn, *dtlsConn:
+								continue
 							}
-							close(done) // tell the writer to not use this connection anymore
-							wg.Done()
-							return
 						}
-						log.Warn("failed to read response", "error", err, "qname", qName(a))
+						close(done) // tell the writer to not use this connection anymore
+						wg.Done()
+						return
 					}
 				}
-				req := c.inFlight.get(a) // match the answer to an in-flight query
+				req := c.inFlight.get(h.Id) // match the answer to an in-flight query
 				if req == nil {
 					c.metrics.err.Add("unexpected_a", 1)
-					log.Warn("unexpected answer received, ignoring", "qname", qName(a))
+					log.Warn("unexpected answer received, ignoring", "qid", h.Id)
 					continue
 				}
-				c.metrics.response.Add(rCode(a), 1)
-				req.markDone(a, nil)
+				req.markDone(b, nil)
 				ql := c.inFlight.maxQueueLen()
 				if ql > c.metrics.maxQueueLen.Value() {
 					c.metrics.maxQueueLen.Set(ql)
@@ -281,7 +296,8 @@ func writeQuery(conn *dns.Conn, q *dns.Msg) (usable bool, err error) {
 // Request received from a client. It also contains the response and a channel that is
 // closed when the request is done.
 type request struct {
-	q, a *dns.Msg
+	q *dns.Msg
+	b []byte // the response as received
 	// The ID the query carried on the way in, kept because the queue writes
 	// the one it is sent under over it, and the answer has to go back to the
 	// client under the ID it asked with.
@@ -303,25 +319,9 @@ func newRequest(q *dns.Msg) *request {
 	}
 }
 
-// Wait for the request to be completed and return the answer.
-func (r *request) waitFor() (*dns.Msg, error) {
-	<-r.done
-
-	if r.err == nil {
-		if err := validateResponseQuestion(r.q, r.a); err != nil {
-			return nil, err
-		}
-	}
-
-	return r.a, r.err
-}
-
 // Mark the request as complete.
-func (r *request) markDone(a *dns.Msg, err error) {
-	if a != nil {
-		a.Id = r.origID // Fix the query ID in the answer to match the query
-	}
-	r.a = a
+func (r *request) markDone(b []byte, err error) {
+	r.b = b
 	r.err = err
 	close(r.done)
 }
@@ -373,10 +373,9 @@ func (q *inFlightQueue) add(r *request) (*dns.Msg, error) {
 
 // Returns the request for a given query ID, or nil if the request isn't in the queue. The
 // request is removed from the queue.
-func (q *inFlightQueue) get(a *dns.Msg) *request {
+func (q *inFlightQueue) get(id uint16) *request {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	id := a.Id
 	r, ok := q.requests[id]
 	if !ok {
 		return nil

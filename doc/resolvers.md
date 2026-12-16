@@ -30,6 +30,8 @@ Resolvers are defined in the configuration like so `[resolvers.NAME]` and have t
 - `fwmark` - Linux firewall mark (`SO_MARK`) to set on outbound connections. Used for netfilter matching and policy routing. Optional, Linux only, integer. See [Firewall Mark and Interface Binding](#firewall-mark-and-interface-binding).
 - `bind-if` - Bind outbound connections to a specific network interface (`SO_BINDTODEVICE`). Useful for VRFs or forcing upstream traffic out of one interface. Optional, Linux only. See [Firewall Mark and Interface Binding](#firewall-mark-and-interface-binding).
 
+Queries fail if the size of the response is more than 256 KB without name compression. That's enough for about 4000 addresses of a name.
+
 Secure resolvers such as DoT, DoH, or DoQ offer additional options to configure the TLS connections.
 
 - `client-crt` - Client certificate file.
