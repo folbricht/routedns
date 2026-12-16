@@ -29,6 +29,9 @@ type PrefetchOptions struct {
 	PrefetchMaxItems  int
 }
 
+// Queries with a larger OPT record are not prefetched. Leaves enough space for padding.
+const maxPrefetchOPTSize = 512
+
 func NewPrefetch(id string, resolver Resolver, opt PrefetchOptions) *Prefetch {
 	return newPrefetchWithShards(id, resolver, opt, 0)
 }
@@ -110,11 +113,26 @@ func (r *Prefetch) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Add to the query cache if we reached the threshold
 	if count := v.Load(); count >= r.options.PrefetchThreshold {
-		prefetchQ := q.Copy()
-		ttl := time.Duration(time.Duration(min) * time.Second)
-		r.queryCache.Put(key, prefetchQ, ttl)
+		if prefetchQ := prefetchQuery(q); prefetchQ != nil {
+			ttl := time.Duration(time.Duration(min) * time.Second)
+			r.queryCache.Put(key, prefetchQ, ttl)
+		}
 	}
 	return answer, err
+}
+
+// prefetchQuery returns a copy of the query with just the parts that have an effect on
+// the response, since it's kept for some time and queries can be large. Returns nil if
+// the OPT record is still too large.
+func prefetchQuery(q *dns.Msg) *dns.Msg {
+	prefetchQ := &dns.Msg{MsgHdr: q.MsgHdr, Question: []dns.Question{q.Question[0]}}
+	if edns0 := q.IsEdns0(); edns0 != nil {
+		if dns.Len(edns0) > maxPrefetchOPTSize {
+			return nil
+		}
+		prefetchQ.Extra = []dns.RR{dns.Copy(edns0)}
+	}
+	return prefetchQ
 }
 
 // refresh is called for queries whose response has expired. It sends them again if they're
