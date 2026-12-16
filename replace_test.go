@@ -55,6 +55,15 @@ func TestReplace(t *testing.T) {
 	require.Equal(t, "my.test.com.", a.Answer[0].Header().Name)
 	require.Equal(t, "my.test.com.", a.Question[0].Name)
 	require.Equal(t, "your.test.com.", actualQueryName)
+
+	// The names in responses from a cache or request-dedup are in lower case
+	b, err = NewReplace("test-replace", NewRequestDedup("test-dedup", r), exp...)
+	require.NoError(t, err)
+	q.SetQuestion("my.TEST.com.", dns.TypeA)
+	a, err = b.Resolve(q, ci)
+	require.NoError(t, err)
+	require.Equal(t, "my.TEST.com.", a.Answer[0].Header().Name)
+	require.Equal(t, "my.TEST.com.", a.Question[0].Name)
 }
 
 // On an upstream error, Replace must not leave the caller's query mutated

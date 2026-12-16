@@ -578,3 +578,35 @@ func TestRoundRobinShuffleBounded(t *testing.T) {
 	s.shuffle(m)
 	require.LessOrEqual(t, len(s.reads), before+1)
 }
+
+// The response is cached for all spellings of a name, so the one in the query must not
+// have an effect on it.
+func TestCacheNameCase(t *testing.T) {
+	names := make(chan string, 2)
+	r := &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			names <- q.Question[0].Name
+			a := new(dns.Msg).SetReply(q)
+			a.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+				A:   net.IP{192, 0, 2, 1},
+			}}
+			return a, nil
+		},
+	}
+	for _, g := range []Resolver{
+		NewCache("test-cache-case", r, CacheOptions{PrefetchTrigger: 90, PrefetchEligible: 10}),
+		NewRequestDedup("test-dedup-case", r),
+	} {
+		q := new(dns.Msg)
+		q.SetQuestion("WWW.Example.com.", dns.TypeA)
+		query := q.Copy()
+		for range 2 { // the second one is a prefetch in the cache
+			a, err := g.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, query.Question, a.Question)
+			require.Equal(t, query.Question, q.Question)
+			require.Equal(t, "www.example.com.", <-names)
+		}
+	}
+}

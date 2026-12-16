@@ -12,6 +12,8 @@ A cache will store the responses to queries in memory and respond to further ide
 
 Caches can be combined with a [TTL Modifier](#ttl-modifier) to avoid too many cache-misses due to excessively low TTL values.
 
+Since a response is cached for all spellings of a name, queries are sent upstream with the name in lower case. The same applies to [Request Deduplication](#request-deduplication). Regular expressions in routers or other elements behind them need to match the lower-case name.
+
 It is possible to pre-define a query name that will flush the cache if received from a client.
 
 The content of memory caches can be persisted to and loaded from disk.
