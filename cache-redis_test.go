@@ -233,6 +233,10 @@ func TestRedisKeyFromQuery(t *testing.T) {
 	}
 	require.NotEqual(t, b.keyFromQuery(queryECS(24)), b.keyFromQuery(queryECS(16)), "ECS queries with different source-prefix lengths produced the same Redis cache key")
 
+	other := queryECS(24)
+	other.IsEdns0().Option = append(other.IsEdns0().Option, &dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART})
+	require.NotEqual(t, b.keyFromQuery(queryECS(24)), b.keyFromQuery(other), "queries with different EDNS0 options produced the same Redis cache key")
+
 	// The key format must remain stable so existing cache entries stay
 	// valid across upgrades.
 	require.Equal(t, "prefix:example.com.:IN:A::", (&redisBackend{opt: RedisBackendOptions{KeyPrefix: "prefix:"}}).keyFromQuery(queryCD(false)))

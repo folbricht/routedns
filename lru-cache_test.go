@@ -208,6 +208,29 @@ func TestLRUKeyString(t *testing.T) {
 	cases["no rd"] = query("example.com.", dns.TypeA, dns.ClassINET, false, false, "", 0)
 	cases["no rd"].RecursionDesired = false
 
+	options := func(opts ...dns.EDNS0) *dns.Msg {
+		q := query("example.com.", dns.TypeA, dns.ClassINET, true, false, "", 0)
+		q.IsEdns0().Option = opts
+		return q
+	}
+	subnet := func(family uint16, ip string, scope uint8) dns.EDNS0 {
+		return &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: family, Address: net.ParseIP(ip), SourceNetmask: 24, SourceScope: scope}
+	}
+	local := func(code uint16, data string) dns.EDNS0 {
+		return &dns.EDNS0_LOCAL{Code: code, Data: []byte(data)}
+	}
+	cases["option"] = options(local(65001, "a"))
+	cases["option data"] = options(local(65001, "b"))
+	cases["option code"] = options(local(65002, "a"))
+	cases["two options"] = options(local(65001, "a"), local(65002, "a"))
+	cases["option and subnet"] = options(local(65001, "a"), subnet(1, "192.0.2.0", 0))
+	cases["two subnets"] = options(subnet(1, "192.0.2.0", 0), subnet(1, "198.51.100.0", 0))
+	cases["two subnets reversed"] = options(subnet(1, "198.51.100.0", 0), subnet(1, "192.0.2.0", 0))
+	cases["subnet with do"] = options(subnet(1, "192.0.2.0", 0))
+	cases["mapped subnet"] = options(subnet(2, "::ffff:192.0.2.0", 0))
+	cases["subnet with scope"] = options(subnet(1, "192.0.2.0", 24))
+	cases["invalid subnet"] = options(subnet(3, "192.0.2.0", 0))
+
 	seen := make(map[string]string, len(cases))
 	for name, q := range cases {
 		key := lruKeyFromQuery(q).string()
@@ -220,4 +243,12 @@ func TestLRUKeyString(t *testing.T) {
 	// The name is matched without regard to case, so the key must be too.
 	upper := query("ExAmPlE.CoM.", dns.TypeA, dns.ClassINET, false, false, "", 0)
 	require.Equal(t, lruKeyFromQuery(cases["base"]).string(), lruKeyFromQuery(upper).string())
+
+	// Options that don't have an effect on the response
+	ignored := options(
+		&dns.EDNS0_COOKIE{Code: dns.EDNS0COOKIE, Cookie: "0123456789abcdef"},
+		&dns.EDNS0_PADDING{Padding: make([]byte, 10)},
+		&dns.EDNS0_TCP_KEEPALIVE{Code: dns.EDNS0TCPKEEPALIVE},
+	)
+	require.Equal(t, lruKeyFromQuery(cases["do"]), lruKeyFromQuery(ignored))
 }

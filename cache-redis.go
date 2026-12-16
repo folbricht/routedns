@@ -264,13 +264,10 @@ func (b *redisBackend) keyFromQuery(q *dns.Msg) string {
 			key.WriteString("false")
 		}
 		key.WriteByte(':')
-		// See if we have a subnet option
-		for _, opt := range edns0.Option {
-			if subnet, ok := opt.(*dns.EDNS0_SUBNET); ok {
-				key.WriteString(subnet.Address.String())
-				key.WriteByte('/')
-				key.WriteString(strconv.FormatUint(uint64(subnet.SourceNetmask), 10))
-			}
+		if subnet, mask := optionsKey(edns0); subnet != "" {
+			key.WriteString(subnet)
+			key.WriteByte('/')
+			key.WriteString(strconv.FormatUint(uint64(mask), 10))
 		}
 	}
 	return key.String()
