@@ -1,8 +1,12 @@
 package rdns
 
 import (
+	"errors"
 	"fmt"
 )
+
+// Returned for queries that waited for a deduplicated request which didn't complete.
+var errDedupFailed = errors.New("deduplicated request failed")
 
 // QueryTimeoutError is returned when a query times out.
 //

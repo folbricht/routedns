@@ -154,3 +154,32 @@ func TestRequestDedupRestoresIdAndQuestion(t *testing.T) {
 		require.Equal(t, "example.com.", r2.a.Question[0].Name)
 	})
 }
+
+func TestRequestDedupPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &TestResolver{
+			ResolveFunc: func(*dns.Msg, ClientInfo) (*dns.Msg, error) {
+				time.Sleep(time.Second)
+				panic("failed")
+			},
+		}
+		g := NewRequestDedup("test-dedup", r)
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+
+		go func() {
+			defer func() { recover() }() // like an HTTP server
+			g.Resolve(q, ClientInfo{})
+		}()
+		synctest.Wait()
+
+		// The second query waits for the first
+		_, err := g.Resolve(q, ClientInfo{})
+		require.Error(t, err)
+		require.Equal(t, 1, r.HitCount())
+
+		// Others are sent upstream again
+		synctest.Wait()
+		require.Panics(t, func() { g.Resolve(q, ClientInfo{}) })
+	})
+}
