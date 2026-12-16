@@ -208,7 +208,7 @@ func (r *Cache) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		// a concurrent query upstream (to refresh the cached record)
 		if prefetchEligible && r.CacheOptions.PrefetchTrigger > 0 {
 			if min, ok := minTTL(a); ok && min < r.CacheOptions.PrefetchTrigger {
-				prefetchQ := q.Copy()
+				prefetchQ := lowerCaseQuery(q).Copy()
 				go func() {
 					// Built here rather than captured: capturing the
 					// caller's logger would move it to the heap on every
@@ -247,11 +247,13 @@ func (r *Cache) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Get a response from upstream. The query is keyed on again below to store
 	// the answer, which is safe because a resolver may not modify what it is
-	// given; see the Resolver interface.
-	a, err := r.resolver.Resolve(q, ci)
+	// given; see the Resolver interface. The response is used for all spellings
+	// of the name, so it can't depend on the one in this query.
+	a, err := r.resolver.Resolve(lowerCaseQuery(q), ci)
 	if err != nil || a == nil {
 		return nil, err
 	}
+	a.Question = q.Question
 
 	// Don't cache truncated responses
 	if a.Truncated {

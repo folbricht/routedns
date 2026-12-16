@@ -111,6 +111,19 @@ func validateQuery(q *dns.Msg) error {
 	return nil
 }
 
+// lowerCaseQuery returns the query with its name in lower case. The result shares the
+// records with the original.
+func lowerCaseQuery(q *dns.Msg) *dns.Msg {
+	name := strings.ToLower(q.Question[0].Name)
+	if name == q.Question[0].Name {
+		return q
+	}
+	lower := *q
+	lower.Question = slices.Clone(q.Question)
+	lower.Question[0].Name = name
+	return &lower
+}
+
 // Return the query name from a DNS query.
 func qName(q *dns.Msg) string {
 	if len(q.Question) == 0 {

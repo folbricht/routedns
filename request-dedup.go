@@ -125,7 +125,7 @@ func (r *requestDedup) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	log.Debug("forwarding query to resolver", "resolver", r.resolver)
 
 	// Not already in flight, make the request
-	a, err := r.resolver.Resolve(q, ci)
+	a, err := r.resolver.Resolve(lowerCaseQuery(q), ci)
 	req.answer = a
 	req.err = err
 	close(req.done) // release other goroutines waiting for the response
