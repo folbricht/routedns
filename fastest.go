@@ -37,10 +37,13 @@ func (r *Fastest) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Send the query to all resolvers. The responses are collected in a buffered channel.
 	// Give each resolver its own copy of the query since modifiers down the chain
-	// modify the message in place, which would race between the branches.
+	// modify the message in place, which would race between the branches. Make the
+	// copy before starting the goroutine, since the caller can modify the query as
+	// soon as the first response was returned.
 	for _, resolver := range r.resolvers {
+		q := q.Copy()
 		go func() {
-			a, err := resolver.Resolve(q.Copy(), ci)
+			a, err := resolver.Resolve(q, ci)
 			responseCh <- response{resolver, a, err}
 		}()
 	}

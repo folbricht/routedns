@@ -64,7 +64,6 @@ func NewFastestTCP(id string, resolver Resolver, opt FastestTCPOptions) *Fastest
 // Resolve a DNS query and order the response based on which IP was able to establish
 // a TCP connection the fastest.
 func (r *FastestTCP) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
-	log := logger(r.id, q, ci)
 	a, err := r.resolver.Resolve(q, ci)
 	if err != nil || a == nil { // a nil response with no error means the query was dropped
 		return a, err
@@ -94,7 +93,9 @@ func (r *FastestTCP) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 
 	// Send TCP probes to all, if anything returns an error, just return
 	// the original response rather than trying to be clever and pick one.
-	log = log.With("port", r.port)
+	// Probes can still be logged after returning, when the caller may already be
+	// modifying the query. So give the logger its own.
+	log := logger(r.id, &dns.Msg{Question: []dns.Question{question}}, ci).With("port", r.port)
 	var sorted []dns.RR
 	if r.opt.WaitAll {
 		sorted, err = r.probeAll(log, ipRRs)
