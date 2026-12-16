@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"testing/synctest"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -36,4 +37,15 @@ func TestNetResolver(t *testing.T) {
 	c, err := NewNetDialer(r).Dial("tcp", net.JoinHostPort("server.example.com", port))
 	require.NoError(t, err)
 	c.Close()
+}
+
+// net.Resolver ignores responses without the QR bit and tries to read another one
+func TestNetResolverInvalidResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			return q, nil
+		}}
+		_, err := NewNetResolver(r).LookupHost(context.Background(), "server.example.com")
+		require.Error(t, err)
+	})
 }
