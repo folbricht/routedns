@@ -16,7 +16,6 @@ import (
 
 	"github.com/cisco/go-hpke"
 	odoh "github.com/cloudflare/odoh-go"
-	"github.com/miekg/dns"
 )
 
 const (
@@ -241,8 +240,8 @@ func (s *ODoHListener) ODoHqueryHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	q := &dns.Msg{}
-	if q.Unpack(obliviousQuery.Message()) != nil {
+	q, err := unpackMsg(obliviousQuery.Message(), maxQuerySize)
+	if err != nil {
 		metrics.err.Add("unpack", 1)
 		http.Error(w, "unpacking oblivious query failed", http.StatusBadRequest)
 		return

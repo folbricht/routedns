@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,56 @@ import (
 
 	"github.com/miekg/dns"
 )
+
+// Limits for the size of messages without compression. The records of a response
+// are often for the same name, so it can be larger than what fits in a message.
+const (
+	maxQuerySize    = dns.MaxMsgSize
+	maxResponseSize = 4 * dns.MaxMsgSize
+)
+
+var errMsgTooLarge = errors.New("message too large without compression")
+
+// unpackMsg decodes a message of which the size without compression is within the
+// limit. Small messages are always decoded.
+func unpackMsg(b []byte, limit int) (*dns.Msg, error) {
+	if len(b) > 4096 && !fitsUncompressed(b, limit) {
+		return nil, errMsgTooLarge
+	}
+	m := new(dns.Msg)
+	return m, m.Unpack(b)
+}
+
+// fitsUncompressed reports whether the records of a message are within the limit.
+// They're decoded one at a time, so it doesn't need much memory. Messages with more
+// than one question never fit. Invalid ones do, since decoding them fails anyway.
+func fitsUncompressed(b []byte, limit int) bool {
+	off := 12 // after the header
+	switch binary.BigEndian.Uint16(b[4:]) {
+	case 0:
+	case 1:
+		_, end, err := dns.UnpackDomainName(b, off)
+		if err != nil {
+			return true
+		}
+		off = end + 4 // type and class
+	default:
+		return false
+	}
+	var size int
+	for off < len(b) {
+		rr, end, err := dns.UnpackRR(b, off)
+		if err != nil {
+			return true
+		}
+		off = end
+		size += dns.Len(rr)
+		if size > limit {
+			return false
+		}
+	}
+	return true
+}
 
 // Confirms that a response from an upstream answers the question that was
 // asked. As per https://tools.ietf.org/html/rfc7858#section-3.3 and RFC 5452

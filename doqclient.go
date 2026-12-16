@@ -246,8 +246,8 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	}
 
 	// Decode the response and restore the ID
-	a := new(dns.Msg)
-	if err := a.Unpack(resp); err != nil {
+	a, err := unpackMsg(resp, maxResponseSize)
+	if err != nil {
 		d.metrics.err.Add("unpack", 1)
 		return nil, err
 	}

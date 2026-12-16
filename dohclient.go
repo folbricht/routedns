@@ -312,8 +312,8 @@ func (d *DoHClient) responseFromHTTP(q *dns.Msg, resp *http.Response) (*dns.Msg,
 		}
 		return nil, err
 	}
-	a := new(dns.Msg)
-	if err := a.Unpack(rb); err != nil {
+	a, err := unpackMsg(rb, maxResponseSize)
+	if err != nil {
 		d.metrics.err.Add("unpack", 1)
 		return nil, err
 	}

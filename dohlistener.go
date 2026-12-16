@@ -361,8 +361,8 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 		ListenerAddr: s.addr,
 	}
 
-	q := new(dns.Msg)
-	if err := q.Unpack(b); err != nil {
+	q, err := unpackMsg(b, maxQuerySize)
+	if err != nil {
 		s.metrics.err.Add("unpack", 1)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -398,7 +398,6 @@ func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.R
 	log := logger(s.id, q, ci)
 	log.Debug("received query")
 
-	var err error
 	a := new(dns.Msg)
 	if isAllowed(s.opt.AllowedNet, ci.SourceIP) {
 		log.Debug("forwarding query to resolver", "resolver", s.r.String())

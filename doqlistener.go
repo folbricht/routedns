@@ -229,8 +229,8 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 	}
 
 	// Decode the query
-	q := new(dns.Msg)
-	if err := q.Unpack(b); err != nil {
+	q, err := unpackMsg(b, maxQuerySize)
+	if err != nil {
 		s.metrics.err.Add("unpack", 1)
 		log.Warn("failed to decode query", "error", err)
 		return

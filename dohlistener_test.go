@@ -123,6 +123,20 @@ func TestDoHListenerPostBodySizeLimit(t *testing.T) {
 		require.Equal(t, before, upstream.HitCount()) // resolver must not be hit
 		require.Equal(t, tooLarge+1, metricValue(s.metrics.err, "toolarge"))
 	})
+
+	// A query that fits, but is much larger without compression, must be rejected as well.
+	t.Run("oversized when decoded", func(t *testing.T) {
+		before := upstream.HitCount()
+		b := repeatRecord(t, strings.Repeat("a.", 120), dns.TypeA, "192.0.2.1", 1000)
+		b[2] &^= 0x80
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/dns-query", bytes.NewReader(b))
+		req.RemoteAddr = "10.0.0.1:1234"
+		s.postHandler(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, before, upstream.HitCount())
+	})
 }
 
 // Large headers are rejected, whether the listener uses TCP or QUIC.
