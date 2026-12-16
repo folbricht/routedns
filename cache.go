@@ -77,6 +77,9 @@ type CacheOptions struct {
 	Backend CacheBackend
 }
 
+// Queries with a larger OPT record are not cached. Leaves enough space for padding.
+const maxCacheOPTSize = 1024
+
 // cacheAge returns how long a record has been in the cache, in seconds, from
 // the time it was stored. Both arguments are unix nanoseconds.
 //
@@ -185,6 +188,11 @@ func (r *Cache) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	// just pass it through and bypass caching. The same goes for anything that
 	// isn't a query, like NOTIFY, since the cache doesn't tell them apart.
 	if len(q.Question) > 1 || q.Opcode != dns.OpcodeQuery {
+		return r.resolver.Resolve(q, ci)
+	}
+
+	// The options are part of the key, which takes too long if there are thousands.
+	if edns0 := q.IsEdns0(); edns0 != nil && dns.Len(edns0) > maxCacheOPTSize {
 		return r.resolver.Resolve(q, ci)
 	}
 

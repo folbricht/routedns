@@ -8,7 +8,7 @@
 
 `type = "cache"`
 
-A cache will store the responses to queries in memory and respond to further identical queries with the same response. To determine how long an item is kept in memory, the cache uses the lowest TTL of the RRs in the response. Responses served from the cache have their TTL updated according to the time the records spent in memory. If a query has an [ECS Subnet](https://tools.ietf.org/html/rfc7871) option, the subnet address forms part of the key to support subnet-specific answers. The same goes for other EDNS0 options, other than cookies, padding and keepalive. Clients that send different options, like a device ID, don't share cached responses.
+A cache will store the responses to queries in memory and respond to further identical queries with the same response. To determine how long an item is kept in memory, the cache uses the lowest TTL of the RRs in the response. Responses served from the cache have their TTL updated according to the time the records spent in memory. If a query has an [ECS Subnet](https://tools.ietf.org/html/rfc7871) option, the subnet address forms part of the key to support subnet-specific answers. The same goes for other EDNS0 options, other than cookies, padding and keepalive. Clients that send different options, like a device ID, don't share cached responses. Queries with more than 1 KB of EDNS0 options are not cached.
 
 Caches can be combined with a [TTL Modifier](#ttl-modifier) to avoid too many cache-misses due to excessively low TTL values.
 

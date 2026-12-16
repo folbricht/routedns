@@ -499,6 +499,27 @@ func TestCacheOtherQueries(t *testing.T) {
 }
 
 // Truncated responses should not be cached
+func TestCacheLargeOptions(t *testing.T) {
+	r := &TestResolver{ResolveFunc: func(q *dns.Msg, _ ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg).SetReply(q)
+		a.Answer = []dns.RR{testTTLRecord(60)}
+		return a, nil
+	}}
+	c := NewCache("test-cache-options", r, CacheOptions{})
+	for _, test := range []struct{ size, hits int }{{900, 1}, {1100, 2}} {
+		r.hitCount.Store(0)
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		q.SetEdns0(1232, false)
+		q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_PADDING{Padding: make([]byte, test.size)}}
+		for range 2 {
+			_, err := c.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+		}
+		require.Equal(t, test.hits, r.HitCount())
+	}
+}
+
 func TestCacheNoTruncated(t *testing.T) {
 	var ci ClientInfo
 	q := new(dns.Msg)
