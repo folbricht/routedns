@@ -196,8 +196,13 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadlineTime)
 	defer cancel()
 
-	// Encode the query
+	// Encode the query. Some records without data can be encoded, but not decoded
+	// again. Don't send those, since the server may close the connection and fail
+	// other queries on it (RFC 9250 4.3.3).
 	p, err := qc.Pack()
+	if err == nil {
+		err = new(dns.Msg).Unpack(p)
+	}
 	if err != nil {
 		d.metrics.err.Add("pack", 1)
 		return nil, err

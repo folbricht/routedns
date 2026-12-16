@@ -576,3 +576,15 @@ func TestDoQMessageSize(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, dns.RcodeServerFailure, a.Rcode)
 }
+
+// Queries that the server can't decode must not be sent
+func TestDoQClientInvalidQuery(t *testing.T) {
+	d, err := NewDoQClient("test-doq-invalid", "127.0.0.1:1", DoQClientOptions{})
+	require.NoError(t, err)
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	q.Extra = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeSOA, Class: dns.ClassINET}}}
+	_, err = d.Resolve(q, ClientInfo{})
+	var dnsErr *dns.Error
+	require.ErrorAs(t, err, &dnsErr)
+}
