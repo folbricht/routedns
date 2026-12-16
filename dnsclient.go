@@ -185,7 +185,7 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 	// conn doesn't expose the underlying descriptor, so they can't be applied
 	// here post-connect (nor would SO_BINDTODEVICE affect routing by then).
 
-	// Trick dns.Conn.ReadMsg() into thinking this is a packet connection (udp) so it
+	// Trick dns.Conn.ReadMsgHeader() into thinking this is a packet connection (udp) so it
 	// correctly handles any length-prefixes
 	if network == "udp" {
 		conn.Conn = packetConnWrapper{conn.Conn}
@@ -216,7 +216,7 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 // packetConnWrapper is another workaround for dns.Conn which checks if the Conn
 // it has implements net.PacketConn and based on that distinguishes between a UDP
 // connection (don't need length prefix) and TCP (need length prefix). This doesn't
-// actually implement these, but dns.Conn.ReadMsg() doesn't use them either.
+// actually implement these, but dns.Conn.ReadMsgHeader() doesn't use them either.
 type packetConnWrapper struct {
 	net.Conn
 }

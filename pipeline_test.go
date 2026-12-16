@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"encoding/binary"
 	"errors"
 	"net"
 	"strings"
@@ -116,6 +117,47 @@ func TestPipelineQuestionMatch(t *testing.T) {
 	a, err := p.Resolve(q)
 	require.NoError(t, err)
 	require.Len(t, a.Answer, 1)
+}
+
+// A response that's too large only fails its own query, the connection stays open.
+func TestPipelineLargeResponse(t *testing.T) {
+	name := strings.Repeat("a.", 120)
+	large := repeatRecord(t, name, dns.TypeA, "192.0.2.1", 4000)
+	server, client := net.Pipe()
+	t.Cleanup(func() { server.Close() })
+	go func() {
+		conn := &dns.Conn{Conn: server}
+		for {
+			query, err := conn.ReadMsg()
+			if err != nil {
+				return
+			}
+			if qName(query) == "small." {
+				_ = conn.WriteMsg(new(dns.Msg).SetReply(query))
+				continue
+			}
+			binary.BigEndian.PutUint16(large, query.Id)
+			_, _ = conn.Write(large)
+		}
+	}()
+
+	var dials atomic.Int32
+	df := func(address string) (*dns.Conn, error) {
+		dials.Add(1)
+		return &dns.Conn{Conn: client}, nil
+	}
+	p := NewPipeline("test", "localhost:53", testDialer(df), time.Second, 0)
+
+	q := new(dns.Msg)
+	q.SetQuestion(name, dns.TypeA)
+	_, err := p.Resolve(q)
+	require.Equal(t, errMsgTooLarge, err)
+
+	q = new(dns.Msg)
+	q.SetQuestion("small.", dns.TypeA)
+	_, err = p.Resolve(q)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, dials.Load())
 }
 
 // A spoofed response with QDCOUNT=0 must be rejected even when the transaction
