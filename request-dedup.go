@@ -25,6 +25,7 @@ type inflightRequest struct {
 	answer *dns.Msg
 	err    error
 	done   chan struct{}
+	copyMu sync.Mutex // held while copying the answer
 }
 
 // requestDedup passes individual requests normally. Subsequent
@@ -115,8 +116,12 @@ func (r *requestDedup) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		a, err := req.answer, req.err
 		// Return a copy of the answer as other elements might be modifying it,
 		// and restore this caller's transaction ID and Question section.
+		// All waiting requests get here at once, so only make one copy at a
+		// time to limit the memory used by large answers.
 		if a != nil {
+			req.copyMu.Lock()
 			a = a.Copy()
+			req.copyMu.Unlock()
 			a.Id = q.Id
 			a.Question = q.Question
 		}
@@ -124,16 +129,22 @@ func (r *requestDedup) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	}
 	log.Debug("forwarding query to resolver", "resolver", r.resolver)
 
+	// Always complete the request, even if the resolver panics. HTTP servers
+	// recover from that, and later queries would wait for it forever.
+	req.err = errDedupFailed
+	defer func() {
+		close(req.done) // release other goroutines waiting for the response
+
+		// No longer in flight
+		r.mu.Lock()
+		delete(r.inflight, k)
+		r.mu.Unlock()
+	}()
+
 	// Not already in flight, make the request
 	a, err := r.resolver.Resolve(q, ci)
 	req.answer = a
 	req.err = err
-	close(req.done) // release other goroutines waiting for the response
-
-	// No longer in flight
-	r.mu.Lock()
-	delete(r.inflight, k)
-	r.mu.Unlock()
 
 	// Return a copy since it could be modified in the chain (i.e. in the listener)
 	// but it's also stored for other goroutines which need to copy it.
