@@ -36,7 +36,7 @@ The DNS-over-HTTPS listener also accepts the client IP address from trusted reve
 
 `protocol = "udp"` or `protocol = "tcp"`
 
-Regular (insecure) DNS protocol over port 53, UDP and TCP. Setting `protocol` to `udp` will start a UDP listener, and `tcp` starts a TCP listener. In many cases both are present in a configuration if RouteDNS is used to provide DNS to local services over the loopback device.
+Regular (insecure) DNS protocol over port 53, UDP and TCP. Setting `protocol` to `udp` will start a UDP listener, and `tcp` starts a TCP listener. In many cases both are present in a configuration if RouteDNS is used to provide DNS to local services over the loopback device. UDP listeners accept queries of up to 1232 bytes, larger ones get a FORMERR response.
 
 ### Configuration
 

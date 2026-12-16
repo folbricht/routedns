@@ -114,6 +114,41 @@ func TestDNSListenerTruncate(t *testing.T) {
 	}
 }
 
+// Queries must not be cut off, or they could lose records at the end
+func TestDNSListenerUDPQuerySize(t *testing.T) {
+	received := make(chan *dns.Msg, 1)
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		received <- q
+		return new(dns.Msg).SetReply(q), nil
+	}}
+	addr := startTestListener(t, "udp", ListenOptions{}, false, upstream)
+
+	query := func(size int) *dns.Msg {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		txt := &dns.TXT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeTXT, Class: dns.ClassINET}}
+		q.Extra = []dns.RR{txt}
+		q.SetEdns0(1232, false)
+		for q.Len() < size {
+			txt.Txt = append(txt.Txt, strings.Repeat("a", min(size-q.Len()-1, 255)))
+		}
+		return q
+	}
+	q := query(maxUDPQuerySize)
+	require.Equal(t, maxUDPQuerySize, q.Len())
+	a, err := dns.Exchange(q, addr)
+	require.NoError(t, err)
+	require.Equal(t, dns.RcodeSuccess, a.Rcode)
+	require.Equal(t, q.String(), (<-received).String())
+
+	for _, size := range []int{maxUDPQuerySize + 1, 4096} {
+		a, _ = dns.Exchange(query(size), addr)
+		require.NotNil(t, a)
+		require.Equal(t, dns.RcodeFormatError, a.Rcode)
+	}
+	require.Equal(t, 1, upstream.HitCount())
+}
+
 // The UDP size in a query limits the padding over DTLS, but not over DoT.
 func TestDNSListenerPaddingSize(t *testing.T) {
 	const udpSize = 1232

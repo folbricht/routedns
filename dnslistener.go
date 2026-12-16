@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -44,9 +45,30 @@ func NewDNSListener(id, addr, net string, opt ListenOptions, resolver Resolver) 
 			Addr:    addr,
 			Net:     net,
 			Handler: listenHandler(id, strings.TrimRight(net, "46"), addr, resolver, opt.AllowedNet),
+
+			// One more byte to be able to tell when a query is too large
+			UDPSize:        maxUDPQuerySize + 1,
+			DecorateReader: func(r dns.Reader) dns.Reader { return udpQueryReader{r} },
 		},
 		opt: opt,
 	}
+}
+
+// Largest query accepted by UDP listeners.
+const maxUDPQuerySize = 1232
+
+// udpQueryReader rejects queries over UDP that are too large. They're cut off when
+// reading them and could still be valid, but without some of the records.
+type udpQueryReader struct {
+	dns.Reader
+}
+
+func (r udpQueryReader) ReadUDP(conn *net.UDPConn, timeout time.Duration) ([]byte, *dns.SessionUDP, error) {
+	b, session, err := r.Reader.ReadUDP(conn, timeout)
+	if len(b) > maxUDPQuerySize {
+		clear(b[4:6]) // The server responds with FORMERR if there's no question
+	}
+	return b, session, err
 }
 
 // Start the DNS listener.
