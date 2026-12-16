@@ -137,6 +137,25 @@ func TestPrefetchRefresh(t *testing.T) {
 	}
 }
 
+func TestPrefetchQuery(t *testing.T) {
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	require.Equal(t, q, prefetchQuery(q))
+
+	q.SetEdns0(1232, true)
+	q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: make([]byte, 400)}}
+	expected := q.Copy()
+	q.Answer = []dns.RR{testTTLRecord(60)}
+	q.Ns = []dns.RR{testTTLRecord(60)}
+	q.Extra = append(q.Extra, testTTLRecord(60))
+	prefetchQ := prefetchQuery(q)
+	require.Equal(t, expected.String(), prefetchQ.String())
+	require.NotSame(t, q.IsEdns0(), prefetchQ.IsEdns0())
+
+	q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: make([]byte, 600)}}
+	require.Nil(t, prefetchQuery(q))
+}
+
 func TestExpirationCacheShards(t *testing.T) {
 	old := runtime.GOMAXPROCS(4)
 	t.Cleanup(func() {
