@@ -152,6 +152,46 @@ func TestFastestTCPProbeCap(t *testing.T) {
 	}
 }
 
+// Responses are returned without probing if there are too many probes already
+func TestFastestTCPMaxActiveProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			a := new(dns.Msg).SetReply(q)
+			for i := range 32 {
+				a.Answer = append(a.Answer, &dns.A{
+					Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET},
+					A:   net.IPv4(192, 0, 2, byte(i)),
+				})
+			}
+			return a, nil
+		}}
+		var probes atomic.Int64
+		r := NewFastestTCP("test-fastest", upstream, FastestTCPOptions{})
+		r.dial = func(ctx context.Context, _, _ string) (net.Conn, error) { // hosts that don't reply
+			probes.Add(1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		for range 2 { // the limit applies again after the first probes are done
+			probes.Store(0)
+			for range 100 {
+				go r.Resolve(q, ClientInfo{})
+			}
+			time.Sleep(time.Second)
+			require.Equal(t, int64(fastestTCPMaxActiveProbes), probes.Load())
+
+			start := time.Now()
+			a, err := r.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Len(t, a.Answer, 32)
+			require.Zero(t, time.Since(start))
+			time.Sleep(10 * time.Second)
+		}
+	})
+}
+
 // A dropped query (nil response, nil error) must be passed through
 // without dereferencing the response.
 func TestFastestTCPDroppedQuery(t *testing.T) {
