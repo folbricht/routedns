@@ -142,5 +142,7 @@ func TestFastestQueryNotShared(t *testing.T) {
 		require.NotNil(t, a)
 		// The caller's query must not have been modified by the branches
 		require.Nil(t, q.IsEdns0())
+		// It can be modified while other branches are still running
+		q.SetQuestion("example.com.", dns.TypeA)
 	}
 }
