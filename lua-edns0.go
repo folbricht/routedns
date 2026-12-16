@@ -91,12 +91,11 @@ var luaEDNS0Kinds = []luaEDNS0Kind{
 }
 
 // luaEDNS0Kind is one EDNS0 option type: how it is registered, and how a value
-// of it is handed to and read back from scripts.
+// of it is handed to scripts.
 type luaEDNS0Kind struct {
 	typ   reflect.Type
 	opts  []lua.Option
 	value func(dns.EDNS0) lua.Value
-	arg   func(lua.Value) (dns.EDNS0, bool)
 }
 
 var luaEDNS0ByType = func() map[reflect.Type]luaEDNS0Kind {
@@ -155,13 +154,17 @@ func luaEDNS0Array(v lua.Value) ([]dns.EDNS0, error) {
 }
 
 func luaEDNS0Arg(v lua.Value) (dns.EDNS0, bool) {
-	if e, err := v.As[*luaEDNS0](); err == nil && e != nil {
-		return e.e, true
+	// Don't try to convert to each of the types in turn, failed conversions are slow
+	// and a query can have thousands of options.
+	e, err := v.As[any]()
+	if err != nil {
+		return nil, false
 	}
-	for _, k := range luaEDNS0Kinds {
-		if e, ok := k.arg(v); ok {
-			return e, true
-		}
+	switch e := e.(type) {
+	case *luaEDNS0:
+		return e.e, true
+	case dns.EDNS0:
+		return e, true
 	}
 	return nil, false
 }
@@ -250,10 +253,6 @@ func luaEDNS0Type[E any, T interface {
 		typ:   reflect.TypeFor[T](),
 		opts:  opts,
 		value: func(e dns.EDNS0) lua.Value { return lua.ValueOf(e.(T)) },
-		arg: func(v lua.Value) (dns.EDNS0, bool) {
-			e, err := v.As[T]()
-			return e, err == nil && e != nil
-		},
 	}
 }
 
