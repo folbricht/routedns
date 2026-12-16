@@ -208,7 +208,7 @@ Example config files: [ttl-modifier.toml](../cmd/routedns/example-config/ttl-mod
 
 `type = "fastest-tcp"`
 
-The `fastest-tcp` element will first perform a lookup, then send TCP probes to all A or AAAA records in the response. It can then either move the A/AAAA record with the fastest response to the front, or sort all of them by response time (fastest first). If the fastest probe fails, or any of them when sorting all, the response is returned unchanged. Since probing multiple servers can be slow, it is typically used behind a [cache](#cache) to avoid making too many probes repeatedly. Each instance can only probe one port and if different ports are to be probed depending on the query name, a router should be used in front of it as well.
+The `fastest-tcp` element will first perform a lookup, then send TCP probes to all A or AAAA records in the response. It can then either move the A/AAAA record with the fastest response to the front, or sort all of them by response time (fastest first). If the fastest probe fails, or any of them when sorting all, the response is returned unchanged. The same happens if more than 1024 probes would be running at the same time. Since probing multiple servers can be slow, it is typically used behind a [cache](#cache) to avoid making too many probes repeatedly. Each instance can only probe one port and if different ports are to be probed depending on the query name, a router should be used in front of it as well.
 
 ### Configuration
 

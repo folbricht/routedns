@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -14,6 +15,10 @@ import (
 // This bounds the number of goroutines and sockets spawned per query so that
 // responses with very large RRsets cannot exhaust file descriptors or memory.
 const fastestTCPMaxProbes = 32
+
+// fastestTCPMaxActiveProbes caps the number of probes running at the same time
+// for all queries together. Probes of hosts that don't reply run until they time out.
+const fastestTCPMaxActiveProbes = 1024
 
 // FastestTCP first resolves the query with the upstream resolver, then
 // performs TCP connection tests with the response IPs to determine which
@@ -26,6 +31,7 @@ type FastestTCP struct {
 	opt      FastestTCPOptions
 	port     string
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
+	active   atomic.Int64 // number of running probes
 }
 
 var _ Resolver = &FastestTCP{}
@@ -193,11 +199,19 @@ type tcpProbeResult struct {
 // The channel is buffered to len(rrs) so that probe goroutines never block on send,
 // even when the caller stops reading early (e.g. probeFastest after the first result,
 // or probeAll on error/timeout). This guarantees every goroutine runs to completion
-// and closes its socket.
+// and closes its socket. If too many probes are running already, no new ones are started
+// and the channel only has an error.
 func (r *FastestTCP) probe(ctx context.Context, log queryLogger, rrs []dns.RR) <-chan tcpProbeResult {
 	resultCh := make(chan tcpProbeResult, len(rrs))
+	n := int64(len(rrs))
+	if r.active.Add(n) > fastestTCPMaxActiveProbes {
+		r.active.Add(-n)
+		resultCh <- tcpProbeResult{err: errors.New("too many active probes")}
+		return resultCh
+	}
 	for _, rr := range rrs {
 		go func(rr dns.RR) {
+			defer r.active.Add(-1)
 			var network, ip string
 			switch record := rr.(type) {
 			case *dns.A:
