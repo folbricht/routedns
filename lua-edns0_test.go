@@ -4,6 +4,7 @@ package rdns
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -216,6 +217,40 @@ end`, tt.new)}, resolver)
 			require.Len(t, edns0.Option, 1)
 			require.Equal(t, tt.option, edns0.Option[0].Option())
 		})
+	}
+}
+
+// A query can have many options, so assigning one has to be cheap for all types
+func TestLuaEDNS0AssignAllocs(t *testing.T) {
+	r, err := NewLua("test-lua", LuaOptions{Script: `
+function Resolve(msg, ci)
+	local opt = msg:is_edns0()
+	opt.option = opt.option
+end`})
+	require.NoError(t, err)
+	for _, option := range []dns.EDNS0{
+		&dns.EDNS0_COOKIE{Code: dns.EDNS0COOKIE},
+		&dns.EDNS0_UL{Code: dns.EDNS0UL},
+		&dns.EDNS0_ZONEVERSION{Code: dns.EDNS0ZONEVERSION}, // no fields in scripts
+	} {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		q.SetEdns0(1232, false)
+		q.IsEdns0().Option = slices.Repeat([]dns.EDNS0{option}, 1000)
+		expected := q.Copy()
+		allocs := testing.AllocsPerRun(1, func() {
+			_, err := r.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+		})
+		require.Less(t, allocs, 10_000.0, "%T", option)
+		require.Equal(t, expected.IsEdns0(), q.IsEdns0())
+	}
+}
+
+func TestLuaEDNS0AssignOther(t *testing.T) {
+	for _, value := range []string{"{}", "{ code = 65001 }", "1", `"a"`, "true", "msg", "RR.new({rtype = TypeA})"} {
+		err := runLuaEDNS0Script(t, "OPT.new().option = { "+value+" }")
+		require.ErrorContains(t, err, "expected EDNS0", value)
 	}
 }
 
