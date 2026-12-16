@@ -1,7 +1,9 @@
 package rdns
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"hash/maphash"
 	"io"
@@ -36,7 +38,7 @@ type cacheItem struct {
 
 type lruKey struct {
 	Question dns.Question
-	Net      string
+	Net      string // ECS address, and a hash of other EDNS0 options
 	Do       bool
 	CD       bool  // RFC 4035 §4.7 / RFC 6840 §5.9: CD=1 responses are unvalidated and must not be served to CD=0 clients
 	ECSMask  uint8 // ECS source prefix length; responses with differing scope must not collide
@@ -327,13 +329,38 @@ func lruKeyFromQuery(q *dns.Msg) lruKey {
 	edns0 := q.IsEdns0()
 	if edns0 != nil {
 		key.Do = edns0.Do()
-		// See if we have a subnet option
-		for _, opt := range edns0.Option {
-			if subnet, ok := opt.(*dns.EDNS0_SUBNET); ok {
-				key.Net = subnet.Address.String()
-				key.ECSMask = subnet.SourceNetmask
-			}
-		}
+		key.Net, key.ECSMask = optionsKey(edns0)
 	}
 	return key
+}
+
+// optionsKey returns what the EDNS0 options add to a cache key, since the response can
+// depend on them. That's the address and mask of the client subnet. Other options follow
+// the address as a hash, and so do subnets that aren't the first or that could be mistaken
+// for another one. Options that only concern the connection to the client are ignored.
+func optionsKey(edns0 *dns.OPT) (subnet string, mask uint8) {
+	var options []dns.EDNS0
+	for _, opt := range edns0.Option {
+		switch opt := opt.(type) {
+		case *dns.EDNS0_COOKIE, *dns.EDNS0_PADDING, *dns.EDNS0_TCP_KEEPALIVE:
+			continue
+		case *dns.EDNS0_SUBNET:
+			is4 := opt.Address.To4() != nil
+			if subnet == "" && opt.SourceScope == 0 && (opt.Family == 1 && is4 || opt.Family == 2 && !is4) {
+				subnet, mask = opt.Address.String(), opt.SourceNetmask
+				continue
+			}
+		}
+		options = append(options, opt)
+	}
+	if len(options) == 0 {
+		return subnet, mask
+	}
+	other := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}, Option: options}
+	wire := make([]byte, dns.Len(other))
+	if _, err := dns.PackRR(other, wire, 0, nil, false); err != nil {
+		wire = []byte(other.String()) // can't be sent upstream, but there could still be a response
+	}
+	hash := sha256.Sum256(wire)
+	return subnet + ";" + hex.EncodeToString(hash[:]), mask
 }
