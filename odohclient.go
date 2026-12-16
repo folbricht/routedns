@@ -150,8 +150,8 @@ func (d *ODoHClient) decodeProxyResponse(q *dns.Msg, resp *http.Response, queryC
 		d.proxy.metrics.err.Add("decrypt", 1)
 		return nil, err
 	}
-	a := new(dns.Msg)
-	if err := a.Unpack(decryptedResponse); err != nil {
+	a, err := unpackMsg(decryptedResponse, maxResponseSize)
+	if err != nil {
 		d.proxy.metrics.err.Add("unpack", 1)
 		return nil, err
 	}
