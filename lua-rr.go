@@ -226,7 +226,36 @@ func (db rrFieldDB) set(rr dns.RR, name string, value lua.Value) error {
 		return err
 	}
 	fieldValue := reflect.ValueOf(rr).Elem().FieldByIndex(a.index)
-	return a.set(fieldValue, value)
+	old := reflect.ValueOf(fieldValue.Interface())
+	if err := a.set(fieldValue, value); err != nil {
+		return err
+	}
+	// The dns library leaves a gap with old data from the buffer if an IPv6
+	// address is used where it needs an IPv4 address.
+	if ip := ipv4Field(rr); ip != nil && ip.To4() == nil {
+		fieldValue.Set(old)
+		return fmt.Errorf("invalid IPv4 address %q", ip)
+	}
+	return nil
+}
+
+// ipv4Field returns the address in a record if it has to be an IPv4 address.
+func ipv4Field(rr dns.RR) net.IP {
+	switch rr := rr.(type) {
+	case *dns.A:
+		return rr.A
+	case *dns.L32:
+		return rr.Locator32
+	case *dns.IPSECKEY:
+		if rr.GatewayType == dns.IPSECGatewayIPv4 {
+			return rr.GatewayAddr
+		}
+	case *dns.AMTRELAY:
+		if rr.GatewayType == dns.AMTRELAYIPv4 {
+			return rr.GatewayAddr
+		}
+	}
+	return nil
 }
 
 // lookup finds the accessors of a field in the record's type
