@@ -49,7 +49,15 @@ func newConn(r Resolver, network, address string) *packetConn {
 }
 
 func (c *packetConn) Read(p []byte) (n int, err error) {
-	a := <-c.ch
+	// The response is queued by Write, so there won't be one if it isn't here
+	// yet. That's the case when net.Resolver ignored an invalid response and
+	// wants to read another one.
+	var a *dns.Msg
+	select {
+	case a = <-c.ch:
+	default:
+		return 0, errors.New("no response available")
+	}
 	b, bufPtr, err := packToPool(a)
 	if err != nil {
 		return 0, err
