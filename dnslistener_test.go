@@ -192,3 +192,27 @@ func (w *testResponseWriter) Write(b []byte) (int, error) {
 	w.packed = bytes.Clone(b)
 	return len(b), nil
 }
+
+// A dropped query gets no response, others on the same connection do.
+func TestDNSListenerDrop(t *testing.T) {
+	upstream := &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			if q.Question[0].Name == "drop.test." {
+				return nil, nil
+			}
+			return new(dns.Msg).SetReply(q), nil
+		},
+	}
+	addr := startTestListener(t, "tcp", ListenOptions{}, false, upstream)
+	conn, err := dns.DialTimeout("tcp", addr, time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	require.NoError(t, conn.WriteMsg(new(dns.Msg).SetQuestion("drop.test.", dns.TypeA)))
+	q := new(dns.Msg).SetQuestion("example.com.", dns.TypeA)
+	require.NoError(t, conn.WriteMsg(q))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	a, err := conn.ReadMsg()
+	require.NoError(t, err)
+	require.Equal(t, q.Id, a.Id)
+}

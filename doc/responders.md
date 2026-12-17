@@ -136,7 +136,7 @@ Example config files: [static-template.toml](../cmd/routedns/example-config/stat
 
 `type = "drop"`
 
-Terminates a pipeline by dropping the request. Typically used with blocklists to abort queries that match block rules. UDP and TCP listeners close the connection without replying, while HTTP listeners will reply with an HTTP error.
+Terminates a pipeline by dropping the request. Typically used with blocklists to abort queries that match block rules. HTTP listeners will reply with an HTTP error, all others don't reply. Connections stay open for other queries.
 
 ### Configuration
 
