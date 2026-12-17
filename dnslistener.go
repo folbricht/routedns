@@ -155,9 +155,9 @@ func listenHandler(id, protocol, addr string, r Resolver, allowedNet []*net.IPNe
 			}
 		}
 
-		// A nil response from the resolvers means "drop", close the connection
+		// A nil response from the resolvers means "drop". The connection stays open, it
+		// can be shared by several clients of a forwarder.
 		if a == nil {
-			w.Close()
 			metrics.drop.Add(1)
 			return
 		}
