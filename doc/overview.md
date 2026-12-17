@@ -93,7 +93,7 @@ backend = {type = "memory", size = 20000}
 
 Blocklist rules cost what the format they are in costs. The domain formats hold a rule in 31.8 bytes and their compact counterparts in 8.8, so a 200,000 rule list is 6.4 MB as `domain` and 1.8 MB as `domain-compact`. Lists written in hosts format cost the same as `domain` for the names they block. See [Compact domain formats](blocklists.md#compact-domain-formats) for what the compact ones trade for it.
 
-Open connections from clients are held as well, at 15 to 70 kB each if they are idle. Every listener closes the oldest ones of the busiest client beyond 500, and [`max-connections`](listeners.md#listeners) lowers that.
+Open connections from clients are held as well, at 15 to 70 kB each if they are idle. Every query waiting for a response needs about 5 kB more, and a connection can have up to 100 of them. That can be up to 30 MB per connection if the queries are large, or the client doesn't read large responses. Every listener closes the oldest ones of the busiest client beyond 500, and [`max-connections`](listeners.md#listeners) lowers that. Queries of a closed connection still need memory until they're resolved.
 
 Beyond what is held, the collector lets the heap grow to about twice the live data before it runs, so the process usually occupies around twice what it needs. `GOMEMLIMIT` tells the runtime to collect more often as it approaches a figure, which trades CPU for resident size:
 

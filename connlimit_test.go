@@ -44,11 +44,6 @@ func TestConnLimiter(t *testing.T) {
 	require.Equal(t, "b3", <-closed)
 }
 
-func isTimeout(err error) bool {
-	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
-}
-
 // The limit is used by all protocols that have connections.
 func TestListenerMaxConnections(t *testing.T) {
 	const limit = 3

@@ -39,12 +39,16 @@ type ListenOptions struct {
 
 // NewDNSListener returns an instance of either a UDP or TCP DNS listener.
 func NewDNSListener(id, addr, net string, opt ListenOptions, resolver Resolver) *DNSListener {
+	handler := listenHandler(id, strings.TrimRight(net, "46"), addr, resolver, opt.AllowedNet)
+	if strings.HasPrefix(net, "tcp") {
+		return &DNSListener{id: id, Server: newStreamServer(addr, net, handler), opt: opt}
+	}
 	return &DNSListener{
 		id: id,
 		Server: &dns.Server{
 			Addr:    addr,
 			Net:     net,
-			Handler: listenHandler(id, strings.TrimRight(net, "46"), addr, resolver, opt.AllowedNet),
+			Handler: handler,
 
 			// One more byte to be able to tell when a query is too large
 			UDPSize:        maxUDPQuerySize + 1,

@@ -34,16 +34,9 @@ func NewDoTListener(id, addr, network string, opt DoTListenerOptions, resolver R
 	case "tcp6":
 		network = "tcp6-tls"
 	}
-	return &DoTListener{
-		id: id,
-		Server: &dns.Server{
-			Addr:      addr,
-			Net:       network,
-			TLSConfig: opt.TLSConfig,
-			Handler:   listenHandler(id, "dot", addr, resolver, opt.AllowedNet),
-		},
-		opt: opt,
-	}
+	server := newStreamServer(addr, network, listenHandler(id, "dot", addr, resolver, opt.AllowedNet))
+	server.TLSConfig = opt.TLSConfig
+	return &DoTListener{id: id, Server: server, opt: opt}
 }
 
 // Start the Dot server.
