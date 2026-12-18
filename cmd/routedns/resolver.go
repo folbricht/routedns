@@ -235,7 +235,7 @@ func socks5DialerFromConfig(cfg resolver, netns *rdns.NetNS, sockOpts rdns.Socke
 		rdns.Socks5DialerOptions{
 			Username:      cfg.Socks5Username,
 			Password:      cfg.Socks5Password,
-			TCPTimeout:    0,
+			TCPTimeout:    10 * time.Second,
 			UDPTimeout:    5 * time.Second,
 			ResolveLocal:  cfg.Socks5ResolveLocal,
 			LocalAddr:     net.ParseIP(cfg.LocalAddr),

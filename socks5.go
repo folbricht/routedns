@@ -2,9 +2,9 @@ package rdns
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/txthinking/socks5"
@@ -13,15 +13,15 @@ import (
 type Socks5Dialer struct {
 	*socks5.Client
 	opt Socks5DialerOptions
-
-	once sync.Once
-	addr string
 }
 
 type Socks5DialerOptions struct {
-	Username    string
-	Password    string
-	UDPTimeout  time.Duration
+	Username   string
+	Password   string
+	UDPTimeout time.Duration
+	// Limit for connecting to the proxy, and for the negotiation with it which
+	// includes the connection from the proxy to the upstream. In full seconds, no
+	// limit if 0.
 	TCPTimeout  time.Duration
 	LocalAddr   net.IP
 	LocalAddrV4 net.IP
@@ -55,8 +55,7 @@ func NewSocks5Dialer(addr string, opt Socks5DialerOptions) *Socks5Dialer {
 		int(opt.TCPTimeout.Seconds()),
 		int(opt.UDPTimeout.Seconds()),
 	)
-	switch {
-	case opt.NetNS.usesXSocket():
+	if opt.NetNS.usesXSocket() {
 		// Reach the proxy through an xsocket-server (a network namespace we
 		// can't enter with setns) by overriding the client's socket creation.
 		// These per-client hooks avoid the process-wide effect of the
@@ -70,12 +69,10 @@ func NewSocks5Dialer(addr string, opt Socks5DialerOptions) *Socks5Dialer {
 		client.DialUDP = func(network, laddr, raddr string) (net.Conn, error) {
 			return dialXSocket(path, network, raddr, sockOpts, socks5LocalIP(laddr), opt.UDPTimeout)
 		}
-	case opt.SocketOptions.active():
-		// Apply socket options (fwmark, bind-if) when creating the sockets
-		// reaching the proxy. They must be set before connect for
-		// SO_BINDTODEVICE to affect routing, and post-connect application
-		// isn't possible anyway: the socks5 client conn doesn't expose the
-		// underlying descriptor.
+	} else {
+		// Socket options (fwmark, bind-if) must be set before connect for
+		// SO_BINDTODEVICE to affect routing, and the socks5 client conn doesn't
+		// expose the underlying descriptor.
 		client.DialTCP = socks5SockOptsDialer(opt.NetNS, opt.SocketOptions, opt.TCPTimeout)
 		client.DialUDP = socks5SockOptsDialer(opt.NetNS, opt.SocketOptions, opt.UDPTimeout)
 	}
@@ -109,56 +106,102 @@ func socks5SockOptsDialer(ns *NetNS, sockOpts SocketOptions, timeout time.Durati
 }
 
 func (d *Socks5Dialer) Dial(network string, address string) (net.Conn, error) {
-	d.once.Do(func() {
-		d.addr = address
-
-		// If the address uses a hostname and ResolveLocal is enabled, lookup
-		// the IP for it locally and use that when talking to the proxy going
-		// forward. This avoids the DNS server's address leaking out from the
-		// proxy.
-		if d.opt.ResolveLocal {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				Log.Error("failed to parse socks5 address", "error", err)
-				return
-			}
-			Log.Debug("resolving dns server locally", "addr", host)
-			ip := net.ParseIP(host)
-			if ip != nil {
-				// Already an IP
-				return
-			}
-			timeout := d.opt.UDPTimeout
-			if timeout == 0 {
-				timeout = 5 * time.Second
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-			if err != nil {
-				Log.Warn("failed to lookup host locally", "error", err,
-					"host", host)
-				return
-			}
-			if len(ips) == 0 {
-				Log.Warn("failed to resolve dns server locally, forwarding to socks5 proxy", "error", err)
-				return
-			}
-			d.addr = net.JoinHostPort(ips[0].String(), port)
+	if d.opt.ResolveLocal {
+		var err error
+		if address, err = d.resolveLocal(address); err != nil {
+			return nil, err
 		}
+	}
 
-	})
-
-	localAddr := selectLocalAddr(d.addr, d.opt.LocalAddr, d.opt.LocalAddrV4, d.opt.LocalAddrV6)
-	if localAddr != nil {
+	var src string
+	if localAddr := selectLocalAddr(address, d.opt.LocalAddr, d.opt.LocalAddrV4, d.opt.LocalAddrV6); localAddr != nil {
 		// The socks5 library resolves the source address with
 		// net.ResolveTCPAddr, which requires a host:port. Bind the configured
 		// local IP with port 0 so the OS picks the source port; a bare IP would
 		// fail with "missing port in address".
-		src := net.JoinHostPort(localAddr.String(), "0")
-		return d.Client.DialWithLocalAddr(network, src, d.addr, nil)
+		src = net.JoinHostPort(localAddr.String(), "0")
 	}
-	return d.Client.Dial(network, d.addr)
+
+	// The socks5 library doesn't close the connection to the proxy if the
+	// negotiation fails, and leaves the deadline on it if it succeeds
+	var proxy net.Conn
+	client := *d.Client
+	client.DialTCP = func(network, laddr, raddr string) (net.Conn, error) {
+		var err error
+		proxy, err = d.Client.DialTCP(network, laddr, raddr)
+		return proxy, err
+	}
+	conn, err := client.DialWithLocalAddr(network, src, address, nil)
+	if err != nil {
+		if proxy != nil {
+			proxy.Close()
+		}
+		return nil, err
+	}
+	_ = proxy.SetDeadline(time.Time{})
+
+	if network == "udp" {
+		return newSocks5UDPConn(conn.(*socks5.Client))
+	}
+	return conn, nil
+}
+
+// resolveLocal looks up the name in an address, so that the proxy only gets the IP.
+func (d *Socks5Dialer) resolveLocal(address string) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", err
+	}
+	if net.ParseIP(host) != nil {
+		return address, nil
+	}
+	timeout := d.opt.UDPTimeout
+	if timeout == 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return "", fmt.Errorf("failed to look up address for socks5 proxy: %w", err)
+	}
+	return net.JoinHostPort(ips[0].String(), port), nil
+}
+
+// socks5UDPConn only returns datagrams from the upstream, like a connected UDP
+// socket. The proxy can receive them from anyone, and has the sender in a header.
+type socks5UDPConn struct {
+	*socks5.Client
+	ip   net.IP // nil if the proxy looks up the name, only the port is known then
+	port string
+}
+
+func newSocks5UDPConn(client *socks5.Client) (*socks5UDPConn, error) {
+	host, port, err := net.SplitHostPort(client.Dst)
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	return &socks5UDPConn{Client: client, ip: net.ParseIP(host), port: port}, nil
+}
+
+func (c *socks5UDPConn) Read(b []byte) (int, error) {
+	for {
+		n, err := c.UDPConn.Read(b)
+		if err != nil {
+			return 0, err
+		}
+		d, err := socks5.NewDatagramFromBytes(b[:n])
+		if err != nil {
+			continue
+		}
+		host, port, err := net.SplitHostPort(d.Address())
+		if err != nil || port != c.port || c.ip != nil && !c.ip.Equal(net.ParseIP(host)) {
+			Log.Debug("dropping datagram from socks5 proxy with unexpected sender", "addr", c.Dst, "sender", d.Address())
+			continue
+		}
+		return copy(b, d.Data), nil
+	}
 }
 
 // socks5LocalIP extracts a local bind IP from the address string the socks5

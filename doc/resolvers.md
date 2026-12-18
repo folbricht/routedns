@@ -23,7 +23,7 @@ Resolvers are defined in the configuration like so `[resolvers.NAME]` and have t
 - `local-address-v4` - IPv4 address of the local interface to use when connecting to IPv4 targets. Takes priority over `local-address` for IPv4 connections.
 - `local-address-v6` - IPv6 address of the local interface to use when connecting to IPv6 targets. Takes priority over `local-address` for IPv6 connections. The address must be unbracketed (e.g. `fd00::1`, not `[fd00::1]`).
 - `edns0-udp-size` - If set, modifies the EDNS0 UDP size option in all queries sent upstream. Only meaningful when using UDP or DTLS resolvers. Upstream resolvers may not respect this value and apply their own limits. Larger sizes, also from clients, are reduced to 4096 bytes with UDP and 8190 bytes with DTLS.
-- `query-timeout` - Sets the query timeout to allow. In seconds. Setting up a connection has fixed limits of its own. A TCP connection attempt of a `tcp`, `dot`, `doh` or `odoh` resolver ends after 5 seconds; for a `doh` or `odoh` address given by name without `bootstrap-address`, that covers the name lookup and all of the name's addresses together. The TLS handshake of `doh` and `odoh` ends after 10 seconds. Through a SOCKS5 proxy the connection attempt is not limited. Neither limit applies with `transport = "quic"`.
+- `query-timeout` - Sets the query timeout to allow. In seconds. Setting up a connection has fixed limits of its own. A TCP connection attempt of a `tcp`, `dot`, `doh` or `odoh` resolver ends after 5 seconds; for a `doh` or `odoh` address given by name without `bootstrap-address`, that covers the name lookup and all of the name's addresses together. The TLS handshake of `doh` and `odoh` ends after 10 seconds. Through a SOCKS5 proxy, there are limits of 10 seconds each for connecting to the proxy and for the proxy connecting to the upstream. Neither limit applies with `transport = "quic"`.
 - `idle-timeout` - How long an idle upstream connection is kept open before being torn down, in seconds. Applies to all protocols. If not set, each protocol uses its own default, see [Idle Connection Timeout](#idle-connection-timeout).
 - `netns` - Linux network namespace for outbound connections. Can be a name (looked up in `/var/run/netns/`) or an absolute path (e.g. `/proc/PID/ns/net`). Optional, Linux only. See [Network Namespace Support](#network-namespace-support).
 - `xsocket` - Path to an `xsocket-server` Unix socket. Outbound connections are made through a socket created in that server's network namespace without requiring `CAP_SYS_ADMIN`. Mutually exclusive with `netns`. For SOCKS5-proxied resolvers it is the connection to the proxy that is made in the target namespace. Optional, Linux only. See [Network Namespace Support](#network-namespace-support).
@@ -481,7 +481,9 @@ Options:
 - `socks5-address` - SOCKS5 server address, including port.
 - `socks5-username` - SOCKS5 server username.
 - `socks5-password` - SOCKS5 server password.
-- `socks5-resolve-local` - Experimental: Resolve the upstream DNS server name locally before connecting through the proxy.
+- `socks5-resolve-local` - Experimental: Resolve the upstream DNS server name locally before connecting through the proxy. The name is looked up for each connection, which fails if the lookup does.
+
+With the `udp` protocol, responses are only accepted from the address of the upstream, which the proxy has to report correctly. If the upstream is configured with a name that is looked up by the proxy, only the port is checked. Use an IP address or `socks5-resolve-local` to avoid that.
 
 ### Examples
 

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -149,22 +152,6 @@ func TestSocks5DialerLocalAddr(t *testing.T) {
 	assert.Equal(t, "ping", string(buf))
 }
 
-// TestSocks5SockOptsDialHooks verifies that socket options on a Socks5Dialer
-// install per-client dial hooks (applied at socket creation; the proxy conn
-// doesn't expose its descriptor for post-connect application), and that no
-// hooks are installed without them.
-func TestSocks5SockOptsDialHooks(t *testing.T) {
-	d := NewSocks5Dialer("127.0.0.1:1080", Socks5DialerOptions{})
-	assert.Nil(t, d.Client.DialTCP)
-	assert.Nil(t, d.Client.DialUDP)
-
-	d = NewSocks5Dialer("127.0.0.1:1080", Socks5DialerOptions{
-		SocketOptions: SocketOptions{FWMark: 1},
-	})
-	assert.NotNil(t, d.Client.DialTCP)
-	assert.NotNil(t, d.Client.DialUDP)
-}
-
 // TestSocks5SockOptsDialer exercises the dial hook itself, including local
 // address binding. Socket options requiring privileges (fwmark, bind-if) can't
 // be set in an unprivileged test, so this covers the dial/bind mechanics.
@@ -212,5 +199,129 @@ func TestSocks5LocalIP(t *testing.T) {
 		}
 		require.NotNil(t, got, "socks5LocalIP(%q)", tc.in)
 		assert.True(t, got.Equal(net.ParseIP(tc.want)), "socks5LocalIP(%q) = %v, want %s", tc.in, got, tc.want)
+	}
+}
+
+// Attempts to connect through a proxy that doesn't respond end, and don't leave the
+// connection to the proxy open.
+func TestSocks5DialerTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	closed := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			defer conn.Close()
+			_, err = io.Copy(io.Discard, conn)
+		}
+		closed <- err
+	}()
+
+	d := NewSocks5Dialer(ln.Addr().String(), Socks5DialerOptions{TCPTimeout: time.Second})
+	_, err = d.Dial("tcp", "192.0.2.1:53")
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "connection to the proxy is still open")
+	}
+
+	// The timeout is not for the time after connecting
+	d = NewSocks5Dialer(startMinimalSocks5Proxy(t), Socks5DialerOptions{TCPTimeout: time.Second})
+	conn, err := d.Dial("tcp", startEchoTCPServer(t).Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	time.Sleep(1100 * time.Millisecond)
+	_, err = conn.Write([]byte("ping"))
+	require.NoError(t, err)
+	_, err = io.ReadFull(conn, make([]byte, 4))
+	require.NoError(t, err)
+}
+
+// The name of the upstream is looked up for each connection, and the proxy never
+// gets it.
+func TestSocks5DialerResolveLocal(t *testing.T) {
+	var lookups atomic.Int32
+	defaultResolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = defaultResolver })
+	net.DefaultResolver = NewNetResolver(&TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		if lookups.Add(1) == 1 {
+			return nxdomain(q), nil
+		}
+		a := responseWithCode(q, dns.RcodeSuccess)
+		var err error
+		a.Answer, err = parseRecords([]string{"dns.test. 60 IN A 127.0.0.1"})
+		return a, err
+	}})
+	_, port, err := net.SplitHostPort(startEchoTCPServer(t).Addr().String())
+	require.NoError(t, err)
+
+	d := NewSocks5Dialer(startMinimalSocks5Proxy(t), Socks5DialerOptions{ResolveLocal: true})
+	_, err = d.Dial("tcp", "dns.test.:"+port)
+	var dnsErr *net.DNSError
+	require.ErrorAs(t, err, &dnsErr)
+	for range 2 {
+		conn, err := d.Dial("tcp", "dns.test.:"+port)
+		require.NoError(t, err)
+		conn.Close()
+	}
+	require.Equal(t, int32(3), lookups.Load())
+}
+
+// Datagrams the proxy received from others than the upstream are ignored.
+func TestSocks5DialerUDPSender(t *testing.T) {
+	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer relay.Close()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = io.ReadFull(conn, make([]byte, 3)) // Methods
+			_, _ = conn.Write([]byte{5, 0})
+			_, _ = io.ReadFull(conn, make([]byte, 10)) // UDP request
+			port := relay.LocalAddr().(*net.UDPAddr).Port
+			_, _ = conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, byte(port >> 8), byte(port)})
+		}
+	}()
+
+	header := func(ip net.IP, port byte) []byte {
+		return append(append([]byte{0, 0, 0, 1}, ip.To4()...), 0, port)
+	}
+	upstream, other := net.IP{192, 0, 2, 1}, net.IP{198, 51, 100, 1}
+	datagrams := [][]byte{
+		append(header(upstream, 54), "other port"...),
+		append(header(other, 53), "other address"...),
+		{0, 0, 0},
+		append(header(upstream, 53), "upstream"...),
+	}
+	for address, expected := range map[string]string{
+		"192.0.2.1:53": "upstream",
+		"dns.test:53":  "other address", // Not known here
+	} {
+		d := NewSocks5Dialer(ln.Addr().String(), Socks5DialerOptions{UDPTimeout: 5 * time.Second})
+		conn, err := d.Dial("udp", address)
+		require.NoError(t, err)
+		defer conn.Close()
+		_, err = conn.Write([]byte("query"))
+		require.NoError(t, err)
+		_, client, err := relay.ReadFrom(make([]byte, 100))
+		require.NoError(t, err)
+		for _, b := range datagrams {
+			_, err = relay.WriteTo(b, client)
+			require.NoError(t, err)
+		}
+		b := make([]byte, 100)
+		n, err := conn.Read(b)
+		require.NoError(t, err)
+		require.Equal(t, expected, string(b[:n]))
 	}
 }
