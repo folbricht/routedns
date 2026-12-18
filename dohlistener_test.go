@@ -54,6 +54,9 @@ func TestDoHListenerClientAddress(t *testing.T) {
 		"header":                    {proxy4 + "/32", proxy4, []string{"192.0.2.1"}, "192.0.2.1"},
 		"header, ip6 client":        {proxy4 + "/32", proxy4, []string{"2001:db8::9"}, "2001:db8::9"},
 		"header, ip6 proxy":         {proxy6 + "/128", proxy6, []string{"192.0.2.1"}, "192.0.2.1"},
+		"header, port":              {proxy4 + "/32", proxy4, []string{"192.0.2.1:1234"}, "192.0.2.1"},
+		"header, ip6 port":          {proxy4 + "/32", proxy4, []string{"[2001:db8::9]:1234"}, "2001:db8::9"},
+		"header, ip6 zone":          {proxy4 + "/32", proxy4, []string{"fe80::1%eth0"}, "fe80::1"},
 		"invalid header":            {proxy4 + "/32", proxy4, []string{"my-other-computer"}, proxy4},
 
 		// The client runs on the proxy itself
