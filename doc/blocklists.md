@@ -73,6 +73,8 @@ When using the `cache-dir` option on a list that loads rules via HTTP, the resul
 
 To avoid errors at startup when for example a remote blocklist isn't available, the `allow-failure` option can be used. Any errors encountered will be logged but not cause a failure to start, and the list is left empty. This covers a list that can't be read as well as one carrying a rule that can't be parsed. If a failure occurs during runtime, the previous ruleset will be reused.
 
+Lists loaded via HTTP can have a size of up to 64 MB, for compressed responses that's the size after decompression. Loading a larger one is a failure. Local files have no limit.
+
 ### Examples
 
 Simple blocklist with static regexp rules defined in the configuration:

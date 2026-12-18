@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 )
@@ -48,7 +47,7 @@ func FetchTrustAnchorsFromURL(url string) ([]TrustAnchor, error) {
 		return nil, fmt.Errorf("got unexpected status code %d from %s", resp.StatusCode, url)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, 1<<20)
 	if err != nil {
 		return nil, fmt.Errorf("reading response body: %w", err)
 	}
