@@ -313,7 +313,7 @@ func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *n
 			return
 		}
 		switch {
-		case isConnLostError(err):
+		case !isLimitCloseError(err) && (qc.Context().Err() != nil || isConnClosedError(err)):
 			// The connection itself is gone, not just this query.
 			err = &doqConnLostError{err: err}
 		case isNetTimeout(err) && silentFor(qc, received, start):
@@ -475,7 +475,7 @@ func newQuicConnection(lAddr net.IP, tlsConfig *tls.Config, config *quic.Config,
 // connection's handshake has completed. early reports a stream opened before
 // the handshake completed. ctx bounds every wait in here.
 func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, replaySafe bool, log *slog.Logger) (stream *quic.Stream, conn *quic.Conn, early bool, err error) {
-	conn, err = s.connection(ctx, rAddr, nil, log)
+	conn, err = s.connection(ctx, rAddr, nil, false, log)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -486,7 +486,8 @@ func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, repl
 
 	// A connection replaced when it was full may have free streams again.
 	// Only one past its handshake, which no query should wait for here.
-	if errors.As(err, new(*quic.StreamLimitReachedError)) {
+	full := errors.As(err, new(*quic.StreamLimitReachedError))
+	if full {
 		s.mu.Lock()
 		replaced := slices.Clone(s.replaced)
 		s.mu.Unlock()
@@ -505,7 +506,7 @@ func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, repl
 	log.Debug("temporary fail when trying to open stream, attempting new connection",
 		"error", err,
 	)
-	if conn, err = s.connection(ctx, rAddr, conn, log); err != nil {
+	if conn, err = s.connection(ctx, rAddr, conn, full, log); err != nil {
 		return nil, nil, false, err
 	}
 	stream, early, err = openStream(ctx, conn, replaySafe)
@@ -558,30 +559,39 @@ func isNetTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// isConnLostError reports whether err says the whole connection was lost: a
-// stateless reset, a timeout, or a close by the server or by retire(). Not a
-// connection closed at the doqMaxReplaced limit, which has the code DOQNoError:
-// sending its queries again would push out the next full connection.
-func isConnLostError(err error) bool {
+// isLimitCloseError reports whether err says the connection was closed at the
+// doqMaxReplaced limit, which is the only local close with DOQNoError. Sending
+// its queries again would push out the next full connection.
+func isLimitCloseError(err error) bool {
+	var appErr *quic.ApplicationError
+	return errors.As(err, &appErr) && !appErr.Remote && appErr.ErrorCode == DOQNoError
+}
+
+// isConnClosedError reports whether err says the whole connection closed: a
+// stateless reset, an idle timeout, a socket error, or a close by either side.
+// A local close counts too: retire() closes a dead connection under the queries
+// still on it, and quic-go fails their streams before it cancels the
+// connection's context.
+func isConnClosedError(err error) bool {
 	var (
-		reset     *quic.StatelessResetError
-		idle      *quic.IdleTimeoutError
-		handshake *quic.HandshakeTimeoutError
-		appErr    *quic.ApplicationError
-		trErr     *quic.TransportError
+		reset  *quic.StatelessResetError
+		idle   *quic.IdleTimeoutError
+		appErr *quic.ApplicationError
+		trErr  *quic.TransportError
+		opErr  *net.OpError
 	)
-	return errors.As(err, &reset) || errors.As(err, &idle) || errors.As(err, &handshake) ||
-		(errors.As(err, &appErr) && (appErr.Remote || appErr.ErrorCode != DOQNoError)) ||
-		errors.As(err, &trErr)
+	return errors.As(err, &reset) || errors.As(err, &idle) ||
+		errors.As(err, &appErr) || errors.As(err, &trErr) || errors.As(err, &opErr)
 }
 
 // connection returns the current QUIC connection, dialling one if there is
-// none or the caller found the current one broken and passes it as stale. The
-// dial runs in the background and is shared by every caller that arrives while
-// it is in progress. ctx bounds only the caller's wait: a connection outlives
-// the query that asked for it, so an attempt keeps going after its callers
-// gave up and serves the queries after them.
-func (s *quicConnection) connection(ctx context.Context, rAddr *net.UDPAddr, stale *quic.Conn, log *slog.Logger) (*quic.Conn, error) {
+// none or the caller found the current one unusable and passes it as stale. It
+// is kept for the queries on it if it is only full, not if it broke. The dial
+// runs in the background and is shared by every caller that arrives while it
+// is in progress. ctx bounds only the caller's wait: a connection outlives the
+// query that asked for it, so an attempt keeps going after its callers gave up
+// and serves the queries after them.
+func (s *quicConnection) connection(ctx context.Context, rAddr *net.UDPAddr, stale *quic.Conn, full bool, log *slog.Logger) (*quic.Conn, error) {
 	s.mu.Lock()
 	dial := s.dial
 	var evicted *quic.Conn
@@ -591,12 +601,11 @@ func (s *quicConnection) connection(ctx context.Context, rAddr *net.UDPAddr, sta
 			s.mu.Unlock()
 			return conn, nil
 		}
-		// Keep the connection if it is open, which means it is only full.
-		// Those that have closed since give up their place.
-		if s.conn != nil {
+		if s.conn != nil && full {
 			s.replaced = append(s.replaced, s.conn)
 		}
 		s.conn = nil
+		// Connections that have closed since give up their place.
 		s.replaced = slices.DeleteFunc(s.replaced, func(c *quic.Conn) bool { return c.Context().Err() != nil })
 		if len(s.replaced) > doqMaxReplaced {
 			evicted = s.replaced[0]
