@@ -62,7 +62,7 @@ func TestConnectionAttemptTimeout(t *testing.T) {
 	dialers := map[string]func(addr string) error{
 		"dot":               func(addr string) error { _, err := dot.pipeline.client.Dial(addr); return err },
 		"tcp":               func(addr string) error { _, err := tcp.pipeline.client.Dial(addr); return err },
-		"dtls":              func(addr string) error { _, err := dtls.pipeline.client.Dial(addr); return err },
+		"dtls":              func(string) error { _, err := dtls.pipeline.client.Dial(dtls.endpoint); return err },
 		"doh":               get(doh),
 		"doh-local-address": get(dohLocal),
 	}

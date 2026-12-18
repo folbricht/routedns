@@ -348,7 +348,7 @@ Example config files: [dtls-psk-client.toml](../cmd/routedns/example-config/dtls
 
 ### Examples
 
-DTLS resolver trusting a specific server certificate and setting a bootstrap address to avoid looking up the server IP at startup.
+DTLS resolver trusting a specific server certificate and setting a bootstrap address to avoid looking up the server IP.
 
 ```toml
 [resolvers.local-dtls]
@@ -430,7 +430,7 @@ The DoH resolver previously carried this setting as `doh = { idle-timeout = 60 }
 `[bootstrap-resolver]`
 
 Some configurations contain references to external resources by hostname. For example remote blocklists or resolvers. For those configurations to be valid, RouteDNS needs to be able to resolve those names at startup. If RouteDNS is the only service providing name resolution, this would fail. A bootstrap resolver allows the config to provide a resolver that is used to lookup such hostnames from the RouteDNS process itself. Bootstrap resolvers support the same protocols and options as regular resolvers.
-Note: Resolvers (including the bootstrap resolver itself) also support a `bootstrap-address` property that sets the IP directly and bypasses the bootstrap resolver.
+Note: Resolvers (including the bootstrap resolver itself) also support a `bootstrap-address` property that sets the IP directly and bypasses the bootstrap resolver. A bootstrap resolver with a hostname in `address` needs it, since it can't look up its own name.
 
 ### Configuration
 
