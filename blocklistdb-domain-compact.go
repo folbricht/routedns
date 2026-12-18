@@ -2,7 +2,7 @@ package rdns
 
 import (
 	"bytes"
-	"math/rand"
+	"hash/maphash"
 	"net"
 	"slices"
 	"strings"
@@ -42,10 +42,10 @@ type DomainCompactDB struct {
 // Nothing here is a pointer and no labels are kept, so the whole database is
 // two objects for the garbage collector whatever the list holds.
 type domainFingerprints struct {
-	entries []uint64 // fingerprint<<4 | flags, ascending
-	index   []uint32 // bucket -> first entry
-	shift   uint     // fingerprint >> shift = bucket
-	seed    uint64   // per build, so a collision is not the same twice
+	entries []uint64     // fingerprint<<4 | flags, ascending
+	index   []uint32     // bucket -> first entry
+	shift   uint         // fingerprint >> shift = bucket
+	seed    maphash.Seed // per build, so a collision is not the same twice
 }
 
 // The flags live in the low four bits of an entry, leaving 60 for the
@@ -71,7 +71,7 @@ func NewDomainSubdomainCompactDB(name string, loader BlocklistLoader) (*DomainCo
 }
 
 func newDomainCompactDB(name string, loader BlocklistLoader, includeSubdomains bool) (*DomainCompactDB, error) {
-	f := domainFingerprints{seed: rand.Uint64()}
+	f := domainFingerprints{seed: maphash.MakeSeed()}
 	var entries []uint64
 	recent := new(domainRecent)
 	reset := func() {
@@ -83,11 +83,11 @@ func newDomainCompactDB(name string, loader BlocklistLoader, includeSubdomains b
 		// Walk the labels from the TLD inwards, hashing each suffix as it goes.
 		// Every node above the last one has a child by definition, which is
 		// what lets a query stop as soon as it reaches a node without one.
-		h := f.seed
+		var h uint64
 		end := len(domain)
 		for {
 			i := strings.LastIndexByte(domain[:end], '.')
-			h = domainSuffixHash(h, domain[i+1:end])
+			h = domainSuffixHash(h, maphash.String(f.seed, domain[i+1:end]))
 			e := domainEntry(h, ruleHasChildren)
 			if i <= 0 {
 				e = domainEntry(h, flag)
@@ -123,7 +123,7 @@ func (m *DomainCompactDB) Match(msg *dns.Msg) ([]net.IP, []string, *BlocklistMat
 // difference is only in what identifies a node: the hash of the suffix so far
 // rather than an index into an array of them.
 func (m *DomainCompactDB) match(name []byte) ([]net.IP, []string, *BlocklistMatch, bool) {
-	h := m.fingerprints.seed
+	var h uint64
 	flags := m.fingerprints.rootFlags()
 	end := len(name)
 	for end > 0 {
@@ -131,7 +131,7 @@ func (m *DomainCompactDB) match(name []byte) ([]net.IP, []string, *BlocklistMatc
 			return nil, nil, nil, false // nothing more specific exists
 		}
 		i := bytes.LastIndexByte(name[:end], '.')
-		h = domainSuffixHash(h, name[i+1:end])
+		h = domainSuffixHash(h, maphash.Bytes(m.fingerprints.seed, name[i+1:end]))
 		var ok bool
 		flags, ok = m.fingerprints.find(h)
 		if !ok {
@@ -173,21 +173,17 @@ func (r *domainRecent) seen(entry uint64) bool {
 	return false
 }
 
-// domainSuffixHash folds one more label into the hash of the suffix to its
-// right. The separator keeps "ab.c" apart from "a.bc".
-func domainSuffixHash[T labelText](h uint64, label T) uint64 {
-	for i := 0; i < len(label); i++ {
-		h ^= uint64(label[i])
-		h *= fnvPrime64
-	}
-	h ^= '.'
-	return h * fnvPrime64
+// domainSuffixHash folds the hash of one more label into the hash of the suffix
+// to its right. The labels are hashed with maphash since names that collide with
+// a chosen one can be computed for simpler hashes, whatever their seed is.
+func domainSuffixHash(h, label uint64) uint64 {
+	return avalanche64(h ^ label)
 }
 
-// domainEntry is the stored form of a node: the avalanched hash of its suffix
-// with the flags in the bits the fingerprint gives up.
+// domainEntry is the stored form of a node: the hash of its suffix with the
+// flags in the bits the fingerprint gives up.
 func domainEntry(h uint64, flags uint8) uint64 {
-	return avalanche64(h)>>domainFlagBits<<domainFlagBits | uint64(flags)
+	return h>>domainFlagBits<<domainFlagBits | uint64(flags)
 }
 
 // build sorts the entries, merges the ones that describe the same node, and
