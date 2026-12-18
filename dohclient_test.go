@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,8 +33,62 @@ func TestDoHTransportIdleTimeout(t *testing.T) {
 		require.Equal(t, test.tcp, tcp.(*http.Transport).IdleConnTimeout)
 		quic, err := dohQuicTransport("https://example.com/dns-query", opt)
 		require.NoError(t, err)
-		require.Equal(t, test.quic, quic.(*http3.Transport).QUICConfig.MaxIdleTimeout)
+		require.Equal(t, test.quic, quic.(*dohQUICPool).transports[0].QUICConfig.MaxIdleTimeout)
 	}
+}
+
+// Queries that take long don't hold up others when a connection has no streams left.
+func TestDoHQUICSlowQueries(t *testing.T) {
+	const slow = 150 // Listeners accept 100 streams per connection
+	release := make(chan struct{})
+	var waiting atomic.Int32
+	addr := startTestListener(t, "doh-quic", ListenOptions{}, false, &TestResolver{
+		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			if q.Question[0].Name == "slow.test." {
+				waiting.Add(1)
+				<-release
+			}
+			return new(dns.Msg).SetReply(q), nil
+		},
+	})
+	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "localhost")
+	require.NoError(t, err)
+	c, err := NewDoHClient("test-doh-quic-slow", "https://"+addr+"/dns-query", DoHClientOptions{
+		TLSConfig:    tlsConfig,
+		Transport:    "quic",
+		QueryTimeout: 5 * time.Second,
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range slow {
+		wg.Go(func() {
+			_, err := c.Resolve(new(dns.Msg).SetQuestion("slow.test.", dns.TypeA), ClientInfo{})
+			assert.NoError(t, err)
+		})
+	}
+	assert.Eventually(t, func() bool { return waiting.Load() == slow }, 3*time.Second, 10*time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	// Connections are free again once the responses were read
+	require.Zero(t, c.client.Transport.(*dohQUICPool).requests)
+}
+
+// Another connection is only used if the ones before it have enough requests.
+func TestDoHQUICPool(t *testing.T) {
+	p := newDoHQUICPool(nil, nil, nil)
+	for i := range maxDoHQUICConnections * minDoHQUICRequests {
+		require.Equal(t, i/minDoHQUICRequests, p.add())
+	}
+	p.remove(5)
+	p.remove(3)
+	require.Equal(t, 3, p.add())
+	require.Equal(t, 5, p.add())
+
+	// All have enough, use the one with the fewest
+	require.Equal(t, 0, p.add())
+	require.Equal(t, 1, p.add())
 }
 
 func TestDoHClientIdleTimeoutNegative(t *testing.T) {
