@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -467,14 +468,7 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 		return dialFunc(ctx, rAddr, tlsConfig, config)
 	}
 
-	tr := &http3.Transport{
-		TLSClientConfig: tlsConfig,
-		QUICConfig:      quicConfig,
-		Dial:            dialer,
-
-		MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
-	}
-	return tr, nil
+	return newDoHQUICPool(tlsConfig, quicConfig, dialer), nil
 }
 
 // dohDualStackQuicTransport creates a dual-stack QUIC transport with separate
@@ -519,12 +513,81 @@ func dohDualStackQuicTransport(opt DoHClientOptions, tlsConfig *tls.Config, quic
 		return dialFunc(ctx, rAddr, tlsConfig, config)
 	}
 
-	tr := &http3.Transport{
-		TLSClientConfig: tlsConfig,
-		QUICConfig:      quicConfig,
-		Dial:            dialer,
+	return newDoHQUICPool(tlsConfig, quicConfig, dialer), nil
+}
 
-		MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
+const (
+	// Connections used by a DoH resolver with QUIC.
+	maxDoHQUICConnections = 8
+
+	// Another connection is used if all others have this many requests.
+	minDoHQUICRequests = 10
+)
+
+// dohQUICPool sends requests over several connections. A http3.Transport only has
+// one, and requests wait if the server doesn't accept more streams on it.
+type dohQUICPool struct {
+	transports [maxDoHQUICConnections]*http3.Transport
+
+	mu       sync.Mutex
+	requests [maxDoHQUICConnections]int // Open on each connection
+}
+
+func newDoHQUICPool(tlsConfig *tls.Config, quicConfig *quic.Config, dial func(context.Context, string, *tls.Config, *quic.Config) (*quic.Conn, error)) *dohQUICPool {
+	p := new(dohQUICPool)
+	for i := range p.transports {
+		p.transports[i] = &http3.Transport{
+			TLSClientConfig: tlsConfig,
+			QUICConfig:      quicConfig,
+			Dial:            dial,
+
+			MaxResponseHeaderBytes: maxDoHResponseHeaderSize,
+		}
 	}
-	return tr, nil
+	return p
+}
+
+func (p *dohQUICPool) RoundTrip(req *http.Request) (*http.Response, error) {
+	i := p.add()
+	resp, err := p.transports[i].RoundTrip(req)
+	if err != nil {
+		p.remove(i)
+		return nil, err
+	}
+	resp.Body = &dohQUICBody{ReadCloser: resp.Body, remove: sync.OnceFunc(func() { p.remove(i) })}
+	return resp, nil
+}
+
+// add a request to the first connection that has few, or the one with the fewest.
+func (p *dohQUICPool) add() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var fewest int
+	for i, n := range p.requests {
+		if n < p.requests[fewest] {
+			fewest = i
+		}
+		if n < minDoHQUICRequests {
+			break
+		}
+	}
+	p.requests[fewest]++
+	return fewest
+}
+
+func (p *dohQUICPool) remove(i int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests[i]--
+}
+
+// dohQUICBody is the body of a response. The request is open until it's closed.
+type dohQUICBody struct {
+	io.ReadCloser
+	remove func()
+}
+
+func (b *dohQUICBody) Close() error {
+	defer b.remove()
+	return b.ReadCloser.Close()
 }
