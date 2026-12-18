@@ -50,6 +50,9 @@ func luaRRType(db rrFieldDB) []lua.Option {
 			}),
 			lua.Meta("__newindex", func(c *lua.Call) error {
 				rr := c.Arg[*luaRR](0)
+				if err := luaChargeArray(c, c.Value(2)); err != nil {
+					return err
+				}
 				if err := db.set(rr.rr, c.Arg[string](1), c.Value(2)); err != nil {
 					return c.ArgError(1, err.Error())
 				}
@@ -81,6 +84,9 @@ func luaRRType(db rrFieldDB) []lua.Option {
 						// We don't allow this to be set or updated
 						rr.Header().Rrtype = rtype
 						continue
+					}
+					if err := luaChargeArray(c, v); err != nil {
+						return err
 					}
 					if err := db.set(rr, name, v); err != nil {
 						return c.ArgError(0, err.Error())

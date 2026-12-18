@@ -54,6 +54,9 @@ func luaOPTType() []lua.Option {
 				case "extended_rcode":
 					opt.SetExtendedRcode(c.Arg[uint16](2))
 				case "option":
+					if err := luaChargeArray(c, c.Value(2)); err != nil {
+						return err
+					}
 					options, err := luaEDNS0Array(c.Value(2))
 					if err != nil {
 						return c.ArgError(2, err.Error())
