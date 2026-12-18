@@ -526,6 +526,49 @@ func TestDOQReplacedLimit(t *testing.T) {
 	require.Eventually(t, func() bool { return first.Context().Err() != nil }, time.Second, 10*time.Millisecond)
 }
 
+// Queries on a connection closed at the limit fail. Sending them again would push
+// out the next full connection, and the server would get every query twice.
+func TestDOQReplacedLimitNoRetry(t *testing.T) {
+	var received atomic.Int32
+	release := make(chan struct{})
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		received.Add(1)
+		<-release
+		return q, nil
+	}}
+	tlsConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq-no-retry", startTestListener(t, "doq", ListenOptions{}, false, upstream), DoQClientOptions{TLSConfig: tlsConfig, QueryTimeout: 10 * time.Second})
+	require.NoError(t, err)
+	ctx := context.Background()
+	rAddr, err := resolveUDPAddr(ctx, d.endpoint, nil)
+	require.NoError(t, err)
+
+	const queries = 10
+	results := make(chan error, queries)
+	for range queries {
+		go func() {
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeA)
+			_, err := d.Resolve(q, ClientInfo{})
+			results <- err
+		}()
+	}
+	require.Eventually(t, func() bool { return received.Load() == queries }, 5*time.Second, 10*time.Millisecond)
+
+	// Replace the connection until it is over the limit
+	var conn *quic.Conn
+	for range doqMaxReplaced + 2 {
+		conn, err = d.connection.connection(ctx, rAddr, conn, d.log)
+		require.NoError(t, err)
+	}
+	time.AfterFunc(time.Second, func() { close(release) }) // answers any that are sent again
+	for range queries {
+		require.Error(t, <-results)
+	}
+	require.Equal(t, int32(queries), received.Load())
+}
+
 // Queries with EDNS0 are padded.
 func TestDoQClientPadding(t *testing.T) {
 	size := make(chan int, 1)

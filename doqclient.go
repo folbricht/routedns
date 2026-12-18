@@ -313,7 +313,7 @@ func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *n
 			return
 		}
 		switch {
-		case qc.Context().Err() != nil || isConnClosedError(err):
+		case isConnLostError(err):
 			// The connection itself is gone, not just this query.
 			err = &doqConnLostError{err: err}
 		case isNetTimeout(err) && silentFor(qc, received, start):
@@ -532,7 +532,7 @@ func (s *quicConnection) retire(dead *quic.Conn, rAddr *net.UDPAddr, log *slog.L
 	s.mu.Unlock()
 	// Closing waits for the connection to shut down, which no query should
 	// have to sit through.
-	go func() { _ = dead.CloseWithError(DOQNoError, "") }()
+	go func() { _ = dead.CloseWithError(DOQUnspecifiedError, "") }()
 }
 
 // doqConnLostError marks a query that failed because its connection closed.
@@ -558,19 +558,21 @@ func isNetTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// isConnClosedError reports whether err says the whole connection closed: a
-// stateless reset, an idle timeout, or a close by either side. A local close
-// counts too: retire() closes a dead connection under the queries still on it,
-// and quic-go fails their streams before it cancels the connection's context.
-func isConnClosedError(err error) bool {
+// isConnLostError reports whether err says the whole connection was lost: a
+// stateless reset, a timeout, or a close by the server or by retire(). Not a
+// connection closed at the doqMaxReplaced limit, which has the code DOQNoError:
+// sending its queries again would push out the next full connection.
+func isConnLostError(err error) bool {
 	var (
-		reset  *quic.StatelessResetError
-		idle   *quic.IdleTimeoutError
-		appErr *quic.ApplicationError
-		trErr  *quic.TransportError
+		reset     *quic.StatelessResetError
+		idle      *quic.IdleTimeoutError
+		handshake *quic.HandshakeTimeoutError
+		appErr    *quic.ApplicationError
+		trErr     *quic.TransportError
 	)
-	return errors.As(err, &reset) || errors.As(err, &idle) ||
-		errors.As(err, &appErr) || errors.As(err, &trErr)
+	return errors.As(err, &reset) || errors.As(err, &idle) || errors.As(err, &handshake) ||
+		(errors.As(err, &appErr) && (appErr.Remote || appErr.ErrorCode != DOQNoError)) ||
+		errors.As(err, &trErr)
 }
 
 // connection returns the current QUIC connection, dialling one if there is
