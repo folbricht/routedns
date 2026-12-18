@@ -23,9 +23,8 @@ type XSocketServerOptions struct {
 	// IPv4/IPv6 stream and datagram sockets RouteDNS itself uses.
 	Unrestricted bool
 
-	// Permissions applied to the Unix socket after it is created. Zero
-	// leaves the permissions at what the process umask produces. Has no
-	// effect on abstract sockets.
+	// Permissions the Unix socket is created with. Zero uses what the
+	// process umask produces. Has no effect on abstract sockets.
 	SocketMode fs.FileMode
 }
 
@@ -92,6 +91,11 @@ func (s *XSocketServer) Stop() error {
 func (s *XSocketServer) listen() (*net.UnixListener, error) {
 	abstract := strings.HasPrefix(s.path, "@")
 	addr := &net.UnixAddr{Name: s.path, Net: "unixpacket"}
+	if s.opt.SocketMode != 0 && !abstract {
+		// Create the socket with the right permissions. If they were changed later,
+		// the path could be a link to another file by then.
+		defer unix.Umask(unix.Umask(int(0777 &^ s.opt.SocketMode)))
+	}
 	ln, err := net.ListenUnix("unixpacket", addr)
 	if err != nil && !abstract && errors.Is(err, syscall.EADDRINUSE) {
 		// A socket file left behind by an earlier run prevents binding. If
@@ -108,16 +112,7 @@ func (s *XSocketServer) listen() (*net.UnixListener, error) {
 		}
 		ln, err = net.ListenUnix("unixpacket", addr)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if s.opt.SocketMode != 0 && !abstract {
-		if err := os.Chmod(s.path, s.opt.SocketMode); err != nil {
-			ln.Close()
-			return nil, err
-		}
-	}
-	return ln, nil
+	return ln, err
 }
 
 // handle serves one client connection. Each 16-byte request message produces
