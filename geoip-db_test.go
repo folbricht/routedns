@@ -41,6 +41,7 @@ func TestGeoIPDB(t *testing.T) {
 		require.NoError(t, err)
 		requireIPMatch(t, db, "192.0.2.1", test.rule, test.ip4)
 		requireIPMatch(t, db, "::ffff:192.0.2.1", test.rule, test.ip4)
+		requireIPMatch(t, db, "64:ff9b::192.0.2.1", test.rule, test.ip4)
 		requireIPMatch(t, db, "2001:db8::1", test.rule, test.ip6)
 		requireIPMatch(t, db, "198.51.100.1", test.rule, false) // Not in the database
 		requireIPMatch(t, db, "", test.rule, false)
@@ -61,6 +62,7 @@ func TestASNDB(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	requireIPMatch(t, db, "192.0.2.1", "64496", true)
+	requireIPMatch(t, db, "64:ff9b::192.0.2.1", "64496", true)
 	requireIPMatch(t, db, "2001:db8::1", "", false)
 	requireIPMatch(t, db, "198.51.100.1", "", false) // Not in the database
 

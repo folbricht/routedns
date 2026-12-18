@@ -89,7 +89,7 @@ func (m *ASNDB) Match(ip net.IP) (*BlocklistMatch, bool) {
 		Organization string `maxminddb:"autonomous_system_organization"`
 	}
 
-	if err := m.geoDB.Lookup(ip, &record); err != nil {
+	if err := m.geoDB.Lookup(embeddedIP4(ip), &record); err != nil {
 		Log.Error("failed to lookup ip in geo location database", "ip", ip, "error", err)
 		return nil, false
 	}
