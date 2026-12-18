@@ -514,3 +514,45 @@ func TestQUICListenerUniStreams(t *testing.T) {
 		})
 	}
 }
+
+// Queries are only answered while the client uses an address in allowed-net.
+func TestDoQListenerMigration(t *testing.T) {
+	upstream := new(TestResolver)
+	_, allowed, err := net.ParseCIDR("127.0.0.1/32")
+	require.NoError(t, err)
+	addr := startTestListener(t, "doq", ListenOptions{AllowedNet: []*net.IPNet{allowed}}, false, upstream)
+	serverAddr, err := net.ResolveUDPAddr("udp", addr)
+	require.NoError(t, err)
+
+	newTransport := func(ip string) *quic.Transport {
+		conn, err := net.ListenPacket("udp", ip+":0")
+		require.NoError(t, err)
+		tr := &quic.Transport{Conn: conn}
+		t.Cleanup(func() { tr.Close(); conn.Close() })
+		return tr
+	}
+	conn, err := newTransport("127.0.0.1").Dial(t.Context(), serverAddr, doqTestClientConfig(t), nil)
+	require.NoError(t, err)
+	defer conn.CloseWithError(0, "")
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	ask := func() int {
+		stream := writeDoQQuery(t, conn, q)
+		require.NoError(t, stream.SetReadDeadline(time.Now().Add(5*time.Second)))
+		b, err := io.ReadAll(stream)
+		require.NoError(t, err)
+		return len(b)
+	}
+	require.NotZero(t, ask())
+	require.Equal(t, 1, upstream.HitCount())
+
+	path, err := conn.AddPath(newTransport("127.0.0.2"))
+	require.NoError(t, err)
+	require.NoError(t, path.Probe(t.Context()))
+	require.NoError(t, path.Switch())
+	ask() // The server only changes the address after it received a packet from it
+	hits := upstream.HitCount()
+	require.Zero(t, ask())
+	require.Equal(t, hits, upstream.HitCount())
+}

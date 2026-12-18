@@ -165,12 +165,7 @@ func (s *DoQListener) handleConnection(connection *quic.Conn, limiter *connLimit
 		Protocol:      "doq",
 		ListenerAddr:  s.addr,
 	}
-	switch addr := connection.RemoteAddr().(type) {
-	case *net.TCPAddr:
-		ci.SourceIP = addr.IP
-	case *net.UDPAddr:
-		ci.SourceIP = addr.IP
-	}
+	ci.SourceIP = quicClientIP(connection)
 	// No query yet, so this logger carries only the connection context.
 	log := logger(s.id, nil, ci)
 
@@ -189,6 +184,15 @@ func (s *DoQListener) handleConnection(connection *quic.Conn, limiter *connLimit
 			log.Debug("closing stream", "stream", stream.StreamID())
 		}()
 	}
+}
+
+// quicClientIP returns the current address of a client. It can change while the
+// connection is open.
+func quicClientIP(connection *quic.Conn) net.IP {
+	if addr, ok := connection.RemoteAddr().(*net.UDPAddr); ok {
+		return addr.IP
+	}
+	return nil
 }
 
 func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, ci ClientInfo) {
@@ -225,6 +229,14 @@ func (s *DoQListener) handleStream(stream *quic.Stream, connection *quic.Conn, c
 		s.metrics.err.Add("read", 1)
 		log.Warn("failed to read query", "error", err)
 		stream.CancelRead(DOQRequestCancelled)
+		return
+	}
+
+	// The client could have moved to another address since it connected
+	ci.SourceIP = quicClientIP(connection)
+	if !isAllowed(s.opt.AllowedNet, ci.SourceIP) {
+		log.Debug("refusing client ip", "client", ci.SourceIP)
+		s.metrics.drop.Add(1)
 		return
 	}
 
