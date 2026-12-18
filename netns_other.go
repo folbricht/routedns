@@ -35,11 +35,14 @@ func RunInNetNS(ns *NetNS, fn func() error) error {
 }
 
 // ListenInNetNS creates a net.Listener in the given network namespace.
+// Multipath TCP is disabled since clients could move a connection to an address
+// that is not in allowed-net.
 func ListenInNetNS(ctx context.Context, ns *NetNS, network, address string, opts SocketOptions) (net.Listener, error) {
 	if ns.isSet() {
 		return nil, fmt.Errorf("network namespaces are only supported on Linux")
 	}
 	lc := net.ListenConfig{Control: opts.dialerControl()}
+	lc.SetMultipathTCP(false)
 	return lc.Listen(ctx, network, address)
 }
 

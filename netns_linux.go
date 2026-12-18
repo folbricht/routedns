@@ -84,6 +84,8 @@ func RunInNetNS(ns *NetNS, fn func() error) error {
 // ListenInNetNS creates a net.Listener in the given network namespace.
 // Socket options (SO_MARK, SO_BINDTODEVICE) are applied before bind() via
 // net.ListenConfig.Control so that interface binding works correctly.
+// Multipath TCP is disabled since clients could move a connection to an address
+// that is not in allowed-net.
 func ListenInNetNS(ctx context.Context, ns *NetNS, network, address string, opts SocketOptions) (net.Listener, error) {
 	if ns.usesXSocket() {
 		return listenXSocket(ns.XSocket, network, address, opts)
@@ -91,6 +93,7 @@ func ListenInNetNS(ctx context.Context, ns *NetNS, network, address string, opts
 	var ln net.Listener
 	err := RunInNetNS(ns, func() error {
 		lc := net.ListenConfig{Control: opts.dialerControl()}
+		lc.SetMultipathTCP(false)
 		var e error
 		ln, e = lc.Listen(ctx, network, address)
 		return e
