@@ -1,6 +1,9 @@
 package rdns
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -88,6 +91,38 @@ func TestResponseBlocklistName(t *testing.T) {
 			} else {
 				alternative.require(t, a)
 			}
+		})
+	}
+}
+
+// Regular expressions are not used on responses with a lot of text.
+func TestResponseBlocklistNameTextLimit(t *testing.T) {
+	regexps, err := NewRegexpDB("regexps", NewStaticLoader([]string{"evil"}))
+	require.NoError(t, err)
+	domains, err := NewDomainDB("domains", NewStaticLoader([]string{"evil.test"}))
+	require.NoError(t, err)
+	multi, err := NewMultiDB(domains, regexps)
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		db      BlocklistDB
+		records int
+		rcode   int
+	}{
+		"regexp":        {regexps, 260, dns.RcodeSuccess},
+		"regexp, large": {regexps, 270, dns.RcodeServerFailure},
+		"multi, large":  {multi, 270, dns.RcodeServerFailure},
+		"domain, large": {domains, 270, dns.RcodeSuccess},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			txt := fmt.Sprintf("TXT %q", strings.Repeat("a", 250))
+			upstream := testRecords{answer: slices.Repeat([]string{txt}, test.records)}.resolver(t, dns.RcodeSuccess)
+			r, err := NewResponseBlocklistName("test-rbn", upstream, ResponseBlocklistNameOptions{BlocklistDB: test.db})
+			require.NoError(t, err)
+			a, err := r.Resolve(testResponseQuery(), ClientInfo{})
+			require.NoError(t, err)
+			require.Equal(t, test.rcode, a.Rcode)
 		})
 	}
 }
