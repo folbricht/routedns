@@ -144,7 +144,7 @@ func (s *DoHListener) connOptions() ListenOptions {
 func (s *DoHListener) startTCP() error {
 	httpServer := &http.Server{
 		Addr:           s.addr,
-		TLSConfig:      s.opt.TLSConfig,
+		TLSConfig:      limitTCPHandshake(s.opt.TLSConfig),
 		ReadTimeout:    dohServerTimeout,
 		WriteTimeout:   dohServerTimeout,
 		MaxHeaderBytes: maxHTTPHeaderSize,
@@ -205,7 +205,7 @@ func (s *DoHListener) startQUIC() error {
 	s.quicTransport = transport
 	s.quicConn = udpConn
 	s.mu.Unlock()
-	return quicServer.ServeListener(&limitedHTTP3Listener{EarlyListener: quicLn, limiter: limiter})
+	return quicServer.ServeListener(&limitedHTTP3Listener{EarlyListener: quicLn, limiter: limiter, tlsConfig: tlsConf})
 }
 
 // Stop the server.

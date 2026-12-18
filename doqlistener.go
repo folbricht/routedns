@@ -175,7 +175,7 @@ func (s *DoQListener) handleConnection(connection *quic.Conn, limiter *connLimit
 	log := logger(s.id, nil, ci)
 
 	log.Debug("accepting incoming connection")
-	limiter.addQUIC(connection, DOQExcessiveLoad)
+	limiter.addQUIC(connection, s.opt.TLSConfig, DOQExcessiveLoad)
 	s.metrics.connection.Add(1)
 
 	for {
