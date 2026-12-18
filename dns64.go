@@ -136,7 +136,7 @@ func (r *DNS64) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	}
 
 	// Synthesize AAAA records from A records
-	synthesized := r.synthesizeAAAA(aAnswer)
+	synthesized := r.synthesizeAAAA(aAnswer, negativeTTL(answer))
 	if len(synthesized) == 0 {
 		r.metrics.passthru.Add(1)
 		return answer, nil
@@ -160,8 +160,9 @@ func (r *DNS64) String() string {
 
 // synthesizeAAAA creates AAAA records from A records in the response.
 // CNAME records from the A response are preserved and prepended to the
-// synthesized AAAA records to maintain the CNAME chain.
-func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg) []dns.RR {
+// synthesized AAAA records to maintain the CNAME chain. The TTL of the
+// AAAA records is limited to maxTTL.
+func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg, maxTTL uint32) []dns.RR {
 	var cnames []dns.RR
 	var aaaa []dns.RR
 	for _, rr := range aAnswer.Answer {
@@ -182,7 +183,7 @@ func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg) []dns.RR {
 						Name:   rec.Hdr.Name,
 						Rrtype: dns.TypeAAAA,
 						Class:  rec.Hdr.Class,
-						Ttl:    rec.Hdr.Ttl,
+						Ttl:    min(rec.Hdr.Ttl, maxTTL),
 					},
 					AAAA: ipv6,
 				})
@@ -193,6 +194,18 @@ func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg) []dns.RR {
 		return nil
 	}
 	return append(cnames, aaaa...)
+}
+
+// negativeTTL returns how long the absence of AAAA records in a response is
+// valid for, which is the TTL of the SOA, or 600 seconds if there is none
+// (RFC 6147 Section 5.1.7).
+func negativeTTL(msg *dns.Msg) uint32 {
+	for _, rr := range msg.Ns {
+		if soa, ok := rr.(*dns.SOA); ok {
+			return soa.Hdr.Ttl
+		}
+	}
+	return 600
 }
 
 // hasAAAARecords returns true if the message contains any AAAA answer records.
