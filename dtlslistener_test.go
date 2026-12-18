@@ -287,6 +287,43 @@ func TestDTLSPSKNegotiatesForwardSecrecy(t *testing.T) {
 	}
 }
 
+// Only packets from the upstream can end a handshake.
+func TestDTLSClientForeignPackets(t *testing.T) {
+	upstream, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer upstream.Close()
+	stranger, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer stranger.Close()
+	c, err := NewDTLSClient("test-dtls-foreign", upstream.LocalAddr().String(), DTLSClientOptions{})
+	require.NoError(t, err)
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.pipeline.client.Dial(c.endpoint)
+		result <- err
+	}()
+	_, client, err := upstream.ReadFrom(make([]byte, 4096))
+	require.NoError(t, err)
+
+	alert := []byte{21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 2, 40} // fatal, handshake failure
+	_, err = stranger.WriteTo(alert, client)
+	require.NoError(t, err)
+	select {
+	case err := <-result:
+		require.Fail(t, "handshake ended by a packet from another address", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	_, err = upstream.WriteTo(alert, client)
+	require.NoError(t, err)
+	select {
+	case err := <-result:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "handshake not ended by the upstream")
+	}
+}
+
 // The name in the server certificate has to match the endpoint address, or the
 // server name if there is one, with and without a bootstrap address.
 func TestDTLSClientServerName(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -66,10 +65,6 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	if err != nil {
 		return nil, err
 	}
-	p, err := strconv.Atoi(port)
-	if err != nil {
-		return nil, err
-	}
 	// Any name is accepted in the server certificate if there's no server name. Set it
 	// last, an empty one in the options would turn off the check. The name in the
 	// handshake can't have a trailing dot (RFC 6066 3).
@@ -80,42 +75,23 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 
 	// If a bootstrap address was provided, use the IP for the connection.
-	var ip net.IP
 	if opt.BootstrapAddr != "" {
-		ip = net.ParseIP(opt.BootstrapAddr)
-		if ip == nil {
+		if net.ParseIP(opt.BootstrapAddr) == nil {
 			return nil, fmt.Errorf("failed to parse bootstrap address '%s'", opt.BootstrapAddr)
 		}
-	} else {
-		ips, err := net.LookupIP(host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) < 1 {
-			return nil, fmt.Errorf("failed to lookup '%s'", host)
-		}
-		ip = ips[0]
+		endpoint = net.JoinHostPort(opt.BootstrapAddr, port)
 	}
-	addr := &net.UDPAddr{IP: ip, Port: p}
-
-	// Select the local address based on the target's address family
-	localAddr := opt.LocalAddr
-	if ip.To4() != nil && opt.LocalAddrV4 != nil {
-		localAddr = opt.LocalAddrV4
-	} else if ip.To4() == nil && opt.LocalAddrV6 != nil {
-		localAddr = opt.LocalAddrV6
-	}
-	var laddr *net.UDPAddr
-	if localAddr != nil {
-		laddr = &net.UDPAddr{IP: localAddr}
-	}
-
 	client := &dtlsDialer{
-		raddr:         addr,
-		laddr:         laddr,
-		dtlsOptions:   dtlsOptions,
-		netns:         opt.NetNS,
-		socketOptions: opt.SocketOptions,
+		GenericDNSClient: GenericDNSClient{
+			Net:           "udp",
+			LocalAddr:     opt.LocalAddr,
+			LocalAddrV4:   opt.LocalAddrV4,
+			LocalAddrV6:   opt.LocalAddrV6,
+			Timeout:       connectTimeout,
+			NetNS:         opt.NetNS,
+			SocketOptions: opt.SocketOptions,
+		},
+		dtlsOptions: dtlsOptions,
 	}
 	return &DTLSClient{
 		id:       id,
@@ -148,28 +124,18 @@ func (d *DTLSClient) String() string {
 }
 
 type dtlsDialer struct {
-	raddr         *net.UDPAddr
-	laddr         *net.UDPAddr
-	dtlsOptions   []dtls.ClientOption
-	netns         *NetNS
-	socketOptions SocketOptions
+	GenericDNSClient
+	dtlsOptions []dtls.ClientOption
 }
 
 func (d dtlsDialer) Dial(address string) (*dns.Conn, error) {
-	// pion/dtls operates on a caller-supplied net.PacketConn, so socket options
-	// and the network namespace (including xsocket) are handled when we create
-	// the underlying UDP socket.
-	laddr := ":0"
-	if d.laddr != nil {
-		laddr = d.laddr.String()
-	}
-	pConn, err := ListenPacketInNetNS(context.Background(), d.netns, "udp", laddr, d.socketOptions)
+	conn, err := d.GenericDNSClient.Dial(address)
 	if err != nil {
 		return nil, err
 	}
-	c, err := dtls.Client(pConn, d.raddr, d.dtlsOptions...)
+	c, err := dtls.Client(connectedPacketConn{conn.Conn}, conn.RemoteAddr(), d.dtlsOptions...)
 	if err != nil {
-		pConn.Close()
+		conn.Close()
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
@@ -180,3 +146,16 @@ func (d dtlsDialer) Dial(address string) (*dns.Conn, error) {
 	}
 	return &dns.Conn{Conn: &dtlsConn{Conn: c}}, nil
 }
+
+// connectedPacketConn is a connected UDP socket, which only receives packets from the
+// upstream.
+type connectedPacketConn struct {
+	net.Conn
+}
+
+func (c connectedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := c.Read(b)
+	return n, c.RemoteAddr(), err
+}
+
+func (c connectedPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) { return c.Write(b) }
