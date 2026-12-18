@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,11 @@ type ResponseBlocklistName struct {
 }
 
 var _ Resolver = &ResponseBlocklistName{}
+
+// Limit for the text in a response that is matched with regular expressions, which
+// takes long with many rules. Compression and escaping can make the text much larger
+// than the response.
+const maxResponseText = dns.MaxMsgSize
 
 type ResponseBlocklistNameOptions struct {
 	// Optional, if the response is found to match the blocklist, send the query to this resolver.
@@ -69,6 +75,20 @@ func (r *ResponseBlocklistName) match(msg *dns.Msg, name, text string) (*Blockli
 	return matchRecord(r.BlocklistDB, msg, name, text)
 }
 
+// Reports whether the blocklist has regular expressions.
+func (r *ResponseBlocklistName) hasRegexp() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	dbs := []BlocklistDB{r.BlocklistDB}
+	if multi, ok := r.BlocklistDB.(MultiDB); ok {
+		dbs = multi.dbs
+	}
+	return slices.ContainsFunc(dbs, func(db BlocklistDB) bool {
+		_, ok := db.(*RegexpDB)
+		return ok
+	})
+}
+
 // Regular expressions match the text of a record, all other rules just the name in it.
 func matchRecord(db BlocklistDB, msg *dns.Msg, name, text string) (*BlocklistMatch, bool) {
 	msg.Question[0].Name = name
@@ -93,6 +113,7 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 	// building one per record was the bulk of what checking a response cost.
 	msg := new(dns.Msg)
 	msg.Question = make([]dns.Question, 1)
+	var size int
 	for _, records := range [][]dns.RR{answer.Answer, answer.Ns, answer.Extra} {
 		for _, rr := range records {
 			var name, text string
@@ -120,6 +141,10 @@ func (r *ResponseBlocklistName) blockIfMatch(query, answer *dns.Msg, ci ClientIn
 			}
 			if text == "" {
 				text = name
+			}
+			if size += len(text); size > maxResponseText && r.hasRegexp() {
+				logger(r.id, query, ci).Warn("response has too much text to match regular expressions")
+				return servfail(query), nil
 			}
 			if rule, ok := r.match(msg, name, text); ok != r.Inverted {
 				log := logger(r.id, query, ci).With("rule", rule.GetRule())
