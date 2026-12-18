@@ -72,6 +72,18 @@ func TestDomainCompactSeeded(t *testing.T) {
 	}
 }
 
+// The rule was made to collide with the query in one of 128 builds if the labels
+// are hashed with FNV-1a.
+func TestDomainCompactPreparedCollision(t *testing.T) {
+	loader := NewStaticLoader([]string{"kc1wxk63ke0uwgnezwwv2r.evil.com"})
+	for range 2000 {
+		db, err := NewDomainCompactDB("testlist", loader)
+		require.NoError(t, err)
+		_, _, _, ok := db.match([]byte("first-national-savings-bank.com"))
+		require.False(t, ok)
+	}
+}
+
 func BenchmarkDomainCompactMatch(b *testing.B) {
 	for _, n := range []int{1000, 100000} {
 		rules := generateDomainRules(n)
