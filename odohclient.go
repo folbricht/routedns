@@ -33,6 +33,7 @@ type ODoHClient struct {
 	targetName string
 	targetPath string
 	proxy      *DoHClient
+	target     *DoHClient // To get the config
 
 	odohConfig       *odoh.ObliviousDoHConfig
 	odohConfigExpiry time.Time        // Zero if it doesn't expire
@@ -65,9 +66,28 @@ func NewODoHClient(id, proxy, target, targetConfig string, opt DoHClientOptions)
 		return nil, err
 	}
 
+	// The address, server name, and client certificate are those of the proxy. If
+	// they were used for the target as well, the proxy could respond with its own
+	// key and read the queries.
+	dohTarget := dohProxy
+	if p, err := url.Parse(proxy); err != nil || p.Host != u.Host {
+		opt.BootstrapAddr = ""
+		opt.Transport = "tcp"
+		opt.Use0RTT = false
+		if opt.TLSConfig != nil {
+			opt.TLSConfig = opt.TLSConfig.Clone()
+			opt.TLSConfig.ServerName = ""
+			opt.TLSConfig.Certificates = nil
+		}
+		if dohTarget, err = NewDoHClient(id, target, opt); err != nil {
+			return nil, err
+		}
+	}
+
 	d := &ODoHClient{
 		id:         id,
 		proxy:      dohProxy,
+		target:     dohTarget,
 		targetHost: u.Host,
 		targetName: u.Hostname(),
 		targetPath: u.Path,
@@ -234,7 +254,7 @@ func (d *ODoHClient) fetchTargetConfig(ctx context.Context) (*odoh.ObliviousDoHC
 	if err != nil {
 		return nil, err
 	}
-	resp, err := d.proxy.do(req)
+	resp, err := d.target.do(req)
 	if err != nil {
 		return nil, err
 	}
