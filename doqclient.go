@@ -250,9 +250,11 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		// lost its state and answered with a stateless reset. The query never
 		// got an answer, so send it once more. getStream finds the connection
 		// closed and dials a new one. Only for queries that are safe to send
-		// twice, since the server may have processed this one already.
+		// twice, since the server may have processed this one already. Like the
+		// retry above, not as 0-RTT data: the new connection may be with an
+		// instance that rejects the session ticket.
 		d.log.Debug("connection lost, retrying query on a new connection", "error", err)
-		resp, stage, err = d.exchange(ctx, conn, rAddr, b, replaySafe)
+		resp, stage, err = d.exchange(ctx, conn, rAddr, b, false)
 	}
 	if err != nil {
 		d.metrics.err.Add(stage, 1)
@@ -305,6 +307,7 @@ func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *n
 	// Packets received so far. If none arrive while the query waits, the
 	// server has not even acknowledged it.
 	received := qc.ConnectionStats().PacketsReceived
+	start := time.Now()
 	defer func() {
 		if err == nil {
 			return
@@ -313,9 +316,9 @@ func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *n
 		case qc.Context().Err() != nil || isConnClosedError(err):
 			// The connection itself is gone, not just this query.
 			err = &doqConnLostError{err: err}
-		case isNetTimeout(err) && qc.ConnectionStats().PacketsReceived == received:
-			// Not a single packet from the server for the whole query timeout,
-			// not even an ACK for the query: it has lost the connection without
+		case isNetTimeout(err) && silentFor(qc, received, start):
+			// Not a single packet from the server for several round trips, not
+			// even an ACK for the query: it has lost the connection without
 			// telling us, as a server does that restarted and sends no stateless
 			// resets. quic-go would keep it until its idle timeout and every
 			// query until then would time out too. Replace it now.
@@ -538,6 +541,16 @@ type doqConnLostError struct{ err error }
 func (e *doqConnLostError) Error() string { return e.err.Error() }
 func (e *doqConnLostError) Unwrap() error { return e.err }
 
+// silentFor reports whether the server sent no packet on conn since start,
+// when the count was received, and whether that was long enough for an ACK to
+// arrive. A query whose dial used up most of the timeout may have had less than
+// a round trip left, which says nothing about the connection.
+func silentFor(conn *quic.Conn, received uint64, start time.Time) bool {
+	stats := conn.ConnectionStats()
+	return stats.PacketsReceived == received &&
+		time.Since(start) >= max(3*stats.SmoothedRTT, 100*time.Millisecond)
+}
+
 // isNetTimeout reports whether err is a timeout, such as a passed stream
 // deadline.
 func isNetTimeout(err error) bool {
@@ -546,7 +559,9 @@ func isNetTimeout(err error) bool {
 }
 
 // isConnClosedError reports whether err says the whole connection closed: a
-// stateless reset, an idle timeout, or a close by the server.
+// stateless reset, an idle timeout, or a close by either side. A local close
+// counts too: retire() closes a dead connection under the queries still on it,
+// and quic-go fails their streams before it cancels the connection's context.
 func isConnClosedError(err error) bool {
 	var (
 		reset  *quic.StatelessResetError
@@ -555,8 +570,7 @@ func isConnClosedError(err error) bool {
 		trErr  *quic.TransportError
 	)
 	return errors.As(err, &reset) || errors.As(err, &idle) ||
-		(errors.As(err, &appErr) && appErr.Remote) ||
-		(errors.As(err, &trErr) && trErr.Remote)
+		errors.As(err, &appErr) || errors.As(err, &trErr)
 }
 
 // connection returns the current QUIC connection, dialling one if there is

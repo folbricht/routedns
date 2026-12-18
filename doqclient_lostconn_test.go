@@ -207,3 +207,41 @@ func TestDoQClientRetriesAfterStatelessReset(t *testing.T) {
 	require.NoError(t, err, "the query must be retried on a new connection")
 	require.Less(t, time.Since(start), time.Second)
 }
+
+// Replacing a silent connection closes it under the other queries still on it.
+// Those that have time left must be sent again on the new connection rather
+// than fail.
+func TestDoQClientRetriesQueriesOnRetiredConnection(t *testing.T) {
+	const timeout = time.Second
+	relay := startDoQRelay(t, startDoQLostServer(t, nil))
+	tlsClientConfig, err := TLSClientConfig("testdata/ca.crt", "", "", "")
+	require.NoError(t, err)
+	d, err := NewDoQClient("test-doq-retired", relay.addr(), DoQClientOptions{TLSConfig: tlsClientConfig, QueryTimeout: timeout})
+	require.NoError(t, err)
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+
+	_, err = d.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+
+	relay.switchTo(t, startDoQLostServer(t, nil))
+
+	// The first query times out on the lost connection and replaces it. The
+	// later ones are still waiting on it at that point.
+	first := make(chan error, 1)
+	go func() {
+		_, err := d.Resolve(q, ClientInfo{})
+		first <- err
+	}()
+	time.Sleep(timeout / 2)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if _, err := d.Resolve(q, ClientInfo{}); err != nil {
+				t.Errorf("a query on the replaced connection must be retried: %v", err)
+			}
+		})
+	}
+	require.Error(t, <-first, "the query on the lost connection can't be answered")
+	wg.Wait()
+}
