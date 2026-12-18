@@ -191,7 +191,7 @@ Options:
 - All [common resolver options](#resolvers).
 - `ca`, `client-crt`, `client-key`, `server-name` - [TLS options](#resolvers) for validating the server and presenting a client certificate.
 - `transport` - `"tcp"` (default) for HTTP/2 over TCP, or `"quic"` to run DoH over QUIC. With QUIC, up to 8 connections are used if there are many queries at the same time.
-- `doh` - Table of DoH-specific settings: `method` (`"POST"` default, or `"GET"`). It also accepts a deprecated `idle-timeout`, superseded by the resolver-level [`idle-timeout`](#idle-connection-timeout).
+- `doh` - Table of DoH-specific settings: `method` (`"POST"` default, or `"GET"`). With `"GET"`, queries larger than about 1500 bytes are still sent with POST. It also accepts a deprecated `idle-timeout`, superseded by the resolver-level [`idle-timeout`](#idle-connection-timeout).
 - `enable-0rtt` - Use 0-RTT connection establishment. Requires `transport = "quic"`, the GET method, and a URL template address. Optional, defaults to false.
 - `socks5-address`, `socks5-username`, `socks5-password`, `socks5-resolve-local` - Connect through a [SOCKS5 proxy](#socks5-proxy-support). Optional.
 

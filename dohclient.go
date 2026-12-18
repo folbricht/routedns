@@ -42,6 +42,11 @@ const maxDoHResponseSize = 65535 + 512
 // default in the HTTP libraries is 10 MB, which can use more than 10 times that in memory.
 const maxDoHResponseHeaderSize = 64 * 1024
 
+// maxDoHGetURL is the longest URL used in GET requests. Servers may close the
+// connection if it's too long for them, which also fails other queries on it. Larger
+// queries are sent with POST, which servers have to support as well (RFC 8484 4.1).
+const maxDoHGetURL = 2048
+
 // errResponseTooLarge is returned when an upstream HTTP response body exceeds
 // maxDoHResponseSize.
 var errResponseTooLarge = errors.New("upstream response body exceeds maximum size")
@@ -274,6 +279,10 @@ func (d *DoHClient) buildGetRequest(ctx context.Context, msg []byte, opcode int)
 	if err != nil {
 		d.metrics.err.Add("template", 1)
 		return nil, err
+	}
+
+	if len(u) > maxDoHGetURL {
+		return d.buildPostRequest(ctx, msg)
 	}
 
 	// Requests sent with MethodGet0RTT can go out in QUIC 0-RTT data, which is

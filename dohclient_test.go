@@ -369,3 +369,15 @@ var responseQuestionTests = map[string]struct {
 	"other class": {[]dns.Question{{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassCHAOS}}, false},
 	"none":        {nil, false},
 }
+
+// Queries that are too large for a URL are sent with POST.
+func TestDoHClientGetSize(t *testing.T) {
+	d, err := NewDoHClient("test-doh", "https://example.com/dns-query{?dns}", DoHClientOptions{Method: "GET"})
+	require.NoError(t, err)
+	for size, method := range map[int]string{1500: "GET", 1600: "POST", 65535: "POST"} {
+		req, err := d.buildRequest(t.Context(), make([]byte, size), dns.OpcodeQuery)
+		require.NoError(t, err)
+		require.Equal(t, method, req.Method)
+		require.Less(t, len(req.URL.String()), 2049)
+	}
+}
