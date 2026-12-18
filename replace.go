@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/miekg/dns"
@@ -92,6 +93,20 @@ func (r *Replace) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 			answer.Header().Name = oldName
 		}
 	}
+
+	// The authority and additional sections are about the zone of the new name,
+	// which clients shouldn't see. Only keep what negative caching needs from
+	// the SOA, and EDNS0.
+	a.Ns = slices.DeleteFunc(a.Ns, func(rr dns.RR) bool {
+		soa, ok := rr.(*dns.SOA)
+		if ok {
+			soa.Hdr.Name, soa.Ns, soa.Mbox = oldName, ".", "."
+		}
+		return !ok
+	})
+	a.Extra = slices.DeleteFunc(a.Extra, func(rr dns.RR) bool {
+		return rr.Header().Rrtype != dns.TypeOPT
+	})
 	return a, nil
 }
 
