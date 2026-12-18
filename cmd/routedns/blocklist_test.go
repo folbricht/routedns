@@ -114,3 +114,20 @@ func TestExtendedError(t *testing.T) {
 		})
 	}
 }
+
+// Names of lists can be sent to clients, they don't have credentials.
+func TestListName(t *testing.T) {
+	tests := []struct {
+		list list
+		name string
+	}{
+		{list{Source: "/etc/lists/a b?.txt"}, "/etc/lists/a b?.txt"},
+		{list{Source: "https://example.com/list.txt"}, "https://example.com/list.txt"},
+		{list{Source: "https://user:secret@example.com:8443/list.txt?token=secret#secret"}, "https://example.com:8443/list.txt"},
+		{list{Name: "ads", Source: "https://example.com/list.txt"}, "ads"},
+		{list{}, ""},
+	}
+	for _, test := range tests {
+		require.Equal(t, test.name, listName(test.list))
+	}
+}

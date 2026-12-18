@@ -62,7 +62,7 @@ Options:
 - `blocklist-resolver` - Alternative resolver for queries matching the blocklist, rather than responding with NXDOMAIN. Optional.
 - `blocklist-format` - The format the blocklist is provided in. Only used if `blocklist-source` is not provided. Can be `regexp`, `domain`, `domain-subdomain`, `domain-compact`, `domain-subdomain-compact`, or `hosts`. Defaults to `regexp`.
 - `blocklist-refresh` - Time interval (in seconds) in which external (remote or local) blocklists are reloaded. Optional.
-- `blocklist-source` - An array of blocklists, each with `format`, `source` and optionally `name`.
+- `blocklist-source` - An array of blocklists, each with `format`, `source` and optionally `name`. The name is used in logs, and sent to clients if an `edns0-ede` text has `{{ .Blocklist }}`. It defaults to `source`, for URLs without user, password and query. Set a name if the path of the URL is secret.
 - `allowlist-resolver` - Alternative resolver for queries matching the allowlist, rather than forwarding to the default resolver.
 - `allowlist-format` - The format the allowlist is provided in. Only used if `allowlist-source` is not provided. Can be `regexp`, `domain`, `domain-subdomain`, `domain-compact`, `domain-subdomain-compact`, or `hosts`. Defaults to the value of `blocklist-format`, which is itself `regexp` by default.
 - `allowlist-refresh` - Time interval (in seconds) in which external allowlists are reloaded. Optional.
@@ -198,7 +198,7 @@ Options:
   - For `response-blocklist-ip`, the value can be `cidr`, `location`, or `asn`. Defaults to `cidr`.
   - For `response-blocklist-name`, the value can be `regexp`, `domain`, or `hosts`. Defaults to `regexp`.
 - `blocklist-refresh` - Time interval (in seconds) in which external (remote or local) blocklists are reloaded. Optional.
-- `blocklist-source` - An array of blocklists, each with `format`, `source` and optionally `cache-dir` (see notes for [Query Blocklist](#query-blocklist)) as well as `name` which assigns a name to the list used in logs (defaults to `source`).
+- `blocklist-source` - An array of blocklists, each with `format`, `source` and optionally `cache-dir` (see notes for [Query Blocklist](#query-blocklist)) as well as `name` which assigns a name to the list used in logs (defaults to `source`, for URLs without user, password and query).
 - `filter` - If set to `true` in `response-blocklist-ip`, matching records will be removed from responses rather than the whole response. Of HTTPS and SVCB records, only the matching address hints are removed. If there is no answer record left after applying the filter, NXDOMAIN will be returned unless an alternative `blocklist-resolver` is defined.
 - `inverted` - Inverts the behavior of the blocklist. If set to `true`, only IPs that are on the blocklist are allowed and responses containing an IP not on the blocklist are blocked. Can be combined with `filter` to remove any IPs not on the blocklist from the response.
 - `location-db` - If location- or ASN-based IP blocking is used, this specifies the GeoIP data file to load. Optional. Defaults to `/usr/share/GeoIP/GeoLite2-City.mmdb` for `location` and `/usr/share/GeoIP/GeoLite2-ASN.mmdb` for `asn`.
