@@ -86,11 +86,12 @@ func (r *RateLimiter) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	// Apply the desired mask to the client IP to build a key it identify the client (network)
 	key := r.clientKey(ci.SourceIP)
 
-	// Calculate the current (fixed) window
-	windowID := time.Now().Unix() / int64(r.Window)
-
 	var reject bool
 	r.mu.Lock()
+
+	// Calculate the current (fixed) window. This needs the lock so that the
+	// window can't go back to an earlier one.
+	windowID := time.Now().Unix() / int64(r.Window)
 
 	// If we have moved on to the next window, re-initialize the counters
 	if windowID != r.currWinID {
