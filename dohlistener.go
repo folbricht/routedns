@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -333,7 +334,7 @@ func (s *DoHListener) extractClientAddress(r *http.Request) net.IP {
 		last = xForwardedFor[i+1:]
 	}
 	if clientIP != nil && s.opt.HTTPProxyNet.Contains(clientIP) {
-		if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
+		if ip := parseForwardedFor(strings.TrimSpace(last)); ip != nil {
 			// Ignore XFF when the client is local to the proxy.
 			if !ip.IsLoopback() {
 				return ip
@@ -346,6 +347,20 @@ func (s *DoHListener) extractClientAddress(r *http.Request) net.IP {
 	//       may have been provided externally.
 
 	return clientIP
+}
+
+// Parse an address in X-Forwarded-For. Some proxies add the port of the client
+// or, for link-local addresses, the zone.
+func parseForwardedFor(s string) net.IP {
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		addrPort, err := netip.ParseAddrPort(s)
+		if err != nil {
+			return nil
+		}
+		addr = addrPort.Addr()
+	}
+	return addr.AsSlice()
 }
 
 func (s *DoHListener) parseAndRespond(b []byte, w http.ResponseWriter, r *http.Request) {
