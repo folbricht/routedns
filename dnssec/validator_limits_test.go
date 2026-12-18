@@ -220,6 +220,19 @@ func TestValidateLimitsTTL(t *testing.T) {
 	require.Nil(t, env.v.ks.getDNSKEY("child."))
 }
 
+// TestKeysExpireWithParent: a zone's keys are not cached for longer than those of
+// the zone above it.
+func TestKeysExpireWithParent(t *testing.T) {
+	env := newSignedChildEnv(t)
+	for _, rr := range env.answer[rrsetKey{".", dns.TypeDNSKEY}] {
+		rr.Header().Ttl = 60
+	}
+	require.NoError(t, env.v.Validate(response("child.", dns.TypeA, dns.RcodeSuccess, env.signed(t, "child. 300 IN A 192.0.2.1"), nil)))
+	require.Equal(t, uint32(60), env.v.ks.ttl("."))
+	require.Equal(t, uint32(60), env.v.ks.ttl("child."))
+	require.Zero(t, env.v.ks.ttl("other."))
+}
+
 // TestZoneKeysLimits: a zone can't fill up the cache with more keys than it needs.
 func TestZoneKeysLimits(t *testing.T) {
 	tests := map[string]struct {
