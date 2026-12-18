@@ -1,6 +1,8 @@
 package rdns
 
 import (
+	"math"
+
 	"github.com/miekg/dns"
 )
 
@@ -33,11 +35,20 @@ func (r *ResponseCollapse) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) 
 	name := q.Question[0].Name
 	qType := q.Question[0].Qtype
 	qClass := q.Question[0].Qclass
+	// The records are only an answer to the query as long as the aliases are
+	var aliasTTL uint32 = math.MaxUint32
+	for _, rr := range answer.Answer {
+		switch h := rr.Header(); h.Rrtype {
+		case dns.TypeCNAME, dns.TypeDNAME:
+			aliasTTL = min(aliasTTL, h.Ttl)
+		}
+	}
 	var aRR []dns.RR
 	for _, rr := range answer.Answer {
 		h := rr.Header()
 		if h.Rrtype == qType && h.Class == qClass {
 			h.Name = name
+			h.Ttl = min(h.Ttl, aliasTTL)
 			aRR = append(aRR, rr)
 		}
 	}
