@@ -84,7 +84,8 @@ func TestResponseBlocklistIP(t *testing.T) {
 		"additional":   {records: testRecords{answer: []string{"MX 10 other."}, extra: []string{"A 192.0.2.1"}}, blocked: "192.0.2.0/24"},
 		"no addresses": {records: testRecords{answer: []string{"MX 10 other."}}},
 		"empty":        {},
-		"nxdomain":     {records: testRecords{extra: []string{"A 192.0.2.1"}}, rcode: dns.RcodeNameError},
+		"nxdomain":     {records: testRecords{answer: []string{"A 192.0.2.1"}}, rcode: dns.RcodeNameError, blocked: "192.0.2.0/24"},
+		"servfail":     {records: testRecords{ns: []string{"SOA ns. mbox. 1 2 3 4 5"}}, rcode: dns.RcodeServerFailure},
 
 		"https":                     {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1 ipv6hint=2001:db9::1"}}},
 		"https, ip4":                {records: testRecords{answer: []string{"HTTPS 1 . alpn=h2 ipv4hint=198.51.100.1,192.0.2.1"}}, blocked: "192.0.2.0/24"},
