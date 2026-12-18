@@ -66,3 +66,10 @@ func (s *keystore) getDNSKEY(zone string) []*dns.DNSKEY {
 	}
 	return entry.keys
 }
+
+// ttl returns how much longer the keys of a zone are cached, in seconds.
+func (s *keystore) ttl(zone string) uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return uint32(max(0, s.zones[zone].expiresAt.Sub(s.now())/time.Second))
+}

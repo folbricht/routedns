@@ -425,7 +425,7 @@ func (v *validation) findZone(name string) (zone string, keys []*dns.DNSKEY, err
 			break
 		}
 		if anchors := v.anchors[zone]; len(anchors) > 0 {
-			if keys, err = v.zoneKeys(zone, anchors); err != nil {
+			if keys, err = v.zoneKeys(zone, anchors, ""); err != nil {
 				return "", nil, err
 			}
 			break
@@ -447,10 +447,10 @@ func (v *validation) findZone(name string) (zone string, keys []*dns.DNSKEY, err
 		if len(ds) == 0 {
 			continue // Not a zone cut
 		}
-		zone = child
-		if keys, err = v.zoneKeys(zone, ds); err != nil {
+		if keys, err = v.zoneKeys(child, ds, zone); err != nil {
 			return "", nil, err
 		}
+		zone = child
 	}
 	return zone, keys, nil
 }
@@ -507,8 +507,9 @@ func isSupported(ds *dns.DS) bool {
 // zoneKeys returns the DNSKEY RRset of a zone, validated with its authenticated
 // DS records. RFC 4035 §5.2 forbids using the SEP flag during validation, so any
 // key in the set may sign any RRset in the zone, which is what lets a single
-// combined signing key (CSK) work.
-func (v *validation) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
+// combined signing key (CSK) work. The parent is the zone the DS records are from,
+// or empty if they're trust anchors.
+func (v *validation) zoneKeys(zone string, ds []*dns.DS, parent string) ([]*dns.DNSKEY, error) {
 	// Check cache first
 	if keys := v.ks.getDNSKEY(zone); keys != nil {
 		return keys, nil
@@ -550,13 +551,17 @@ func (v *validation) zoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) 
 		return nil, fmt.Errorf("DNSKEY self-signature verification failed for %s: %w", zone, ErrSignatureInvalid)
 	}
 
-	// Cache the validated keys, but not past the DS that makes them trusted
+	// Cache the validated keys, but not past the DS that makes them trusted, or the
+	// keys of the parent since it could have a different owner then
 	var ttl uint32 = math.MaxUint32
 	for _, k := range keys {
 		ttl = min(ttl, k.Hdr.Ttl)
 	}
 	for _, d := range ds {
 		ttl = min(ttl, d.Hdr.Ttl)
+	}
+	if parent != "" {
+		ttl = min(ttl, v.ks.ttl(parent))
 	}
 	v.ks.addDNSKEY(zone, keys, ttl)
 
