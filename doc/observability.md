@@ -23,6 +23,10 @@ Options:
 - `log-response` - Enable logging of responses. Default `false`.
 - `verbose` - Log all answers, not just the types that match the query. Default `false`.
 
+Lines are sent in the background, so queries don't wait for the syslog server. If the server is too slow and 1000 lines are waiting, further ones are dropped. The number of lines that couldn't be sent is in the `routedns.syslog.<id>.dropped` metric. Lines that are still waiting when RouteDNS stops are lost too.
+
+Only the first 100 records of a response are logged, and lines are cut off after 8 KB.
+
 ### Examples
 
 ```toml
