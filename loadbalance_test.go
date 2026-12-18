@@ -371,6 +371,35 @@ func TestLoadBalanceReturnsSERVFAILWhenAllowed(t *testing.T) {
 	require.Equal(t, 0, r2.HitCount())
 }
 
+// Dropped queries and error responses don't make a resolver look faster.
+func TestLoadBalanceErrorResponseTime(t *testing.T) {
+	slow := float64((50 * time.Millisecond).Microseconds())
+	for rcode, faster := range map[int]bool{
+		dns.RcodeSuccess:       true,
+		dns.RcodeNameError:     true,
+		dns.RcodeServerFailure: false,
+		dns.RcodeFormatError:   false,
+		-1:                     false, // Dropped
+	} {
+		r := &namedTestResolver{name: "test"}
+		r.ResolveFunc = func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			if rcode < 0 {
+				return nil, nil
+			}
+			return responseWithCode(q, rcode), nil
+		}
+		g := NewLoadBalance("test-lb", LoadBalanceOptions{}, r)
+		g.updateOnSuccess(0, 50*time.Millisecond)
+		_, err := g.Resolve(testResponseQuery(), ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, faster, g.stats[0].rttEMA < slow, "rcode %d", rcode)
+
+		// But they count if they're slow
+		g.raiseAverage(0, time.Second, false)
+		require.Greater(t, g.stats[0].rttEMA, slow)
+	}
+}
+
 func TestLoadBalanceEmptyErrorOption(t *testing.T) {
 	var ci ClientInfo
 	drop := &namedTestResolver{name: "drop"}

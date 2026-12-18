@@ -158,7 +158,11 @@ func (r *LoadBalance) attempt(idx int, q *dns.Msg, ci ClientInfo, log queryLogge
 	a, err = resolver.Resolve(q, ci)
 	elapsed := time.Since(start)
 	if err == nil && r.isSuccessResponse(a) {
-		r.updateOnSuccess(idx, elapsed)
+		if isAnswer(a) {
+			r.updateOnSuccess(idx, elapsed)
+		} else {
+			r.raiseAverage(idx, elapsed, false)
+		}
 		return a, true, nil
 	}
 
@@ -232,7 +236,7 @@ func (r *LoadBalance) resolveHedged(q *dns.Msg, ci ClientInfo) (*dns.Msg, error)
 				ask()
 			}
 		case res := <-results:
-			if res.ok && res.a != nil && (res.a.Rcode == dns.RcodeSuccess || res.a.Rcode == dns.RcodeNameError) {
+			if res.ok && isAnswer(res.a) {
 				return res.a, nil
 			}
 			// A failure, a dropped query or an error response counts in the order
@@ -332,17 +336,23 @@ func (r *LoadBalance) updateOnSuccess(idx int, d time.Duration) {
 
 // updateOnFailure records a failed response time and returns true if the
 // failure-penalty was applied (consecutive failure threshold reached).
-//
-// Without a penalty, only allow the EMA to move upward on failure. This
-// prevents fast-failing resolvers (e.g. connection refused, returning in
-// microseconds) from appearing artificially fast and attracting more traffic.
 func (r *LoadBalance) updateOnFailure(idx int, elapsed time.Duration) bool {
 	fails := r.stats[idx].consecFails.Add(1)
 	penalize := r.opt.FailurePenalty > 0 && fails >= loadBalancePenaltyThreshold
-	d := elapsed
 	if penalize {
-		d = r.opt.FailurePenalty
+		elapsed = r.opt.FailurePenalty
 	}
+	r.raiseAverage(idx, elapsed, penalize)
+	return penalize
+}
+
+// raiseAverage records the time of a failure, a dropped query, or an error
+// response.
+//
+// Without a penalty, only allow the EMA to move upward. This prevents
+// fast-failing resolvers (e.g. connection refused, returning in microseconds)
+// from appearing artificially fast and attracting more traffic.
+func (r *LoadBalance) raiseAverage(idx int, d time.Duration, penalize bool) {
 	if d < defaultLoadBalanceMinimumRTTSample {
 		d = defaultLoadBalanceMinimumRTTSample
 	}
@@ -370,7 +380,12 @@ func (r *LoadBalance) updateOnFailure(idx int, elapsed time.Duration) bool {
 	s.count++
 	r.mu.Unlock()
 	r.rttVars[idx].Set(ema)
-	return penalize
+}
+
+// isAnswer returns false for dropped queries and error responses, which don't say
+// how fast a resolver is.
+func isAnswer(a *dns.Msg) bool {
+	return a != nil && (a.Rcode == dns.RcodeSuccess || a.Rcode == dns.RcodeNameError)
 }
 
 func (r *LoadBalance) isSuccessResponse(a *dns.Msg) bool {
