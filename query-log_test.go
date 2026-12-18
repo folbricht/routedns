@@ -38,6 +38,9 @@ source-ip=192.0.2.1 question-name=example.com. question-class=IN question-type=A
 				require.NoError(t, err)
 				require.Equal(t, 1, upstream.HitCount())
 			}
+			info, err := os.Stat(file)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), info.Mode())
 			b, err := os.ReadFile(file)
 			require.NoError(t, err)
 

@@ -55,7 +55,7 @@ To enable query-logging, add an element with `type = "query-log"` in the groups 
 
 Options:
 
-- `output-file` - Name of the file to write logs to, leave blank for STDOUT. Logs are appended to the file and there is no rotation. When running under the systemd unit shipped with the packages, use a path under `/var/log/routedns`; see [Writable Paths](overview.md#writable-paths).
+- `output-file` - Name of the file to write logs to, leave blank for STDOUT. Logs are appended to the file and there is no rotation. A new file can only be read by the user running RouteDNS. Permissions of an existing file are not changed. When running under the systemd unit shipped with the packages, use a path under `/var/log/routedns`; see [Writable Paths](overview.md#writable-paths).
 - `output-format` - Output format. Defaults to "text".
 
 ### Examples
