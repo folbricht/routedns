@@ -13,6 +13,10 @@ import (
 	"github.com/miekg/dns"
 )
 
+// Longest TLS server name that routes match. Clients can send names of up to
+// 64 KB, which are expensive to match, but host names are not longer than this.
+const maxTLSServerName = 255
+
 type route struct {
 	types         []uint16
 	class         uint16
@@ -141,7 +145,7 @@ func (r *route) match(q *dns.Msg, ci ClientInfo) bool {
 	if r.listenerID != nil && !r.listenerID.MatchString(ci.Listener) {
 		return r.inverted
 	}
-	if r.tlsServerName != nil && !r.tlsServerName.MatchString(ci.TLSServerName) {
+	if r.tlsServerName != nil && (len(ci.TLSServerName) > maxTLSServerName || !r.tlsServerName.MatchString(ci.TLSServerName)) {
 		return r.inverted
 	}
 	if len(r.weekdays) > 0 || r.before != nil || r.after != nil {
