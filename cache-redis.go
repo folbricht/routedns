@@ -181,6 +181,12 @@ func (b *redisBackend) Lookup(q *dns.Msg) (*dns.Msg, bool, bool) {
 		return nil, false, false
 	}
 
+	// Caches in the same database can have the same key for different names, if
+	// the prefix of one is the start of the other's.
+	if err := validateResponseQuestion(q, a.Msg); err != nil {
+		return nil, false, false
+	}
+
 	// A record that has aged out is left in place: Redis expires it on its
 	// own TTL, so deleting it here would only cost a round trip.
 	age := cacheAge(time.Now().UnixNano(), a.Timestamp.UnixNano())

@@ -159,6 +159,29 @@ func TestRedisStoreLookup(t *testing.T) {
 }
 
 // Records are written in the background by default, up to a limit.
+// With overlapping prefixes, caches can have the same key for different names.
+func TestRedisOverlappingPrefix(t *testing.T) {
+	a, f := newFakeRedis(t, RedisBackendOptions{SyncSet: true})
+	b, fb := newFakeRedis(t, RedisBackendOptions{KeyPrefix: "test-", SyncSet: true})
+	fb.records = f.records // Same database
+
+	q, item := redisTestItem(t, "test-example.com.")
+	a.Store(q, item)
+	_, _, ok := a.Lookup(q)
+	require.True(t, ok)
+
+	q, item = redisTestItem(t, "Example.com.")
+	require.Contains(t, f.records, b.keyFromQuery(q))
+	_, _, ok = b.Lookup(q)
+	require.False(t, ok)
+
+	// It's replaced with the right one
+	b.Store(q, item)
+	q.Question[0].Name = "example.com."
+	_, _, ok = b.Lookup(q)
+	require.True(t, ok)
+}
+
 func TestRedisStoreAsync(t *testing.T) {
 	b, f := newFakeRedis(t, RedisBackendOptions{})
 	f.block = make(chan struct{})
