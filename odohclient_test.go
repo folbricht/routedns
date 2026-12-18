@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -179,6 +180,43 @@ func TestODoHClientTargetTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, kp.Config, *config)
 	require.Equal(t, int32(1), requests.Load())
+}
+
+// The options for the connection to the proxy are not used to get the key from the
+// target, unless it's the same server.
+func TestODoHClientTargetConnection(t *testing.T) {
+	kp, err := odoh.CreateDefaultKeyPair()
+	require.NoError(t, err)
+	configs := odoh.CreateObliviousDoHConfigs([]odoh.ObliviousDoHConfig{kp.Config})
+	var state *tls.ConnectionState
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state = r.TLS
+		_, _ = w.Write(configs.Marshal())
+	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	require.NoError(t, err)
+
+	clientConfig, err := TLSClientConfig("", "testdata/client.crt", "testdata/client.key", "proxy.test")
+	require.NoError(t, err)
+	clientConfig.InsecureSkipVerify = true
+	target := "https://localhost:" + port + ODOH_QUERY_PATH
+
+	d, err := NewODoHClient("test-odoh", "https://proxy.test/proxy", target, "", DoHClientOptions{TLSConfig: clientConfig, BootstrapAddr: "192.0.2.1", Transport: "quic"})
+	require.NoError(t, err)
+	_, err = d.getTargetConfig(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "localhost", state.ServerName)
+	require.Empty(t, state.PeerCertificates)
+
+	d, err = NewODoHClient("test-odoh", "", target, "", DoHClientOptions{TLSConfig: clientConfig, BootstrapAddr: "127.0.0.1"})
+	require.NoError(t, err)
+	_, err = d.getTargetConfig(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "proxy.test", state.ServerName)
+	require.Len(t, state.PeerCertificates, 1)
 }
 
 // The target fails to provide its key.

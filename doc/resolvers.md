@@ -258,7 +258,7 @@ Options:
 - All [common resolver options](#resolvers).
 - `ca`, `client-crt`, `client-key`, `server-name` - [TLS options](#resolvers) for validating the server and presenting a client certificate. These apply to the proxy connection.
 - `target` - URL of the ODoH target. Required.
-- `target-config` - The target's ODoH config, as hex. Fetched from the target automatically when not set, which costs the client's anonymity for that one request, so prefer configuring it. Running with debug logging prints the fetched value so it can be copied here.
+- `target-config` - The target's ODoH config, as hex. Fetched from the target automatically when not set, which costs the client's anonymity for that one request, so prefer configuring it. Running with debug logging prints the fetched value so it can be copied here. `bootstrap-address`, `server-name`, `transport` and the client certificate are for the proxy and not used to fetch it, only `ca` is.
 - `transport` - `"tcp"` (default) or `"quic"` for the proxy connection.
 - `doh` - Table of DoH-specific settings for the proxy connection: `method`. It also accepts a deprecated `idle-timeout`, superseded by the resolver-level [`idle-timeout`](#idle-connection-timeout).
 
