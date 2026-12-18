@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -312,6 +313,7 @@ func TestCacheHardenBelowNXDOMAIN(t *testing.T) {
 	}{
 		"below":                  {name: "www.gone.test.", qtype: dns.TypeA, match: true},
 		"further below":          {name: "a.b.gone.test.", qtype: dns.TypeA, match: true},
+		"far below":              {name: strings.Repeat("a.", 20) + "gone.test.", qtype: dns.TypeA, match: true},
 		"different case":         {name: "www.Gone.test.", qtype: dns.TypeA, match: true},
 		"below existing name":    {name: "www.exists.test.", qtype: dns.TypeA},
 		"existing name between":  {name: "www.exists.gone.test.", qtype: dns.TypeA},
@@ -364,6 +366,26 @@ func TestCacheHardenBelowNXDOMAIN(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The number of lookups for parent domains is limited, those with few labels are used.
+func TestCacheHardenLookups(t *testing.T) {
+	b := &countingBackend{CacheBackend: NewMemoryBackend(MemoryBackendOptions{})}
+	defer b.Close()
+	c := NewCache("test-cache", new(TestResolver), CacheOptions{HardenBelowNXDOMAIN: true, Backend: b})
+	_, err := c.Resolve(new(dns.Msg).SetQuestion(strings.Repeat("a.", 100)+"test.", dns.TypeA), ClientInfo{})
+	require.NoError(t, err)
+	require.Equal(t, 1+maxHardenLabels, b.lookups)
+}
+
+type countingBackend struct {
+	CacheBackend
+	lookups int
+}
+
+func (b *countingBackend) Lookup(q *dns.Msg) (*dns.Msg, bool, bool) {
+	b.lookups++
+	return b.CacheBackend.Lookup(q)
 }
 
 // Only the order of A and AAAA records changes.

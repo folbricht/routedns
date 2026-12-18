@@ -279,6 +279,10 @@ func (r *Cache) String() string {
 	return r.id
 }
 
+// Parent domains with more labels aren't looked up for HardenBelowNXDOMAIN. Names
+// can have 127, and each lookup is a request if the cache is in Redis.
+const maxHardenLabels = 10
+
 // Returns an answer from the cache with its TTL updated or false in case of a cache-miss.
 func (r *Cache) answerFromCache(q *dns.Msg) (*dns.Msg, bool, bool) {
 	a, prefetchEligible, ok := r.backend.Lookup(q)
@@ -294,7 +298,12 @@ func (r *Cache) answerFromCache(q *dns.Msg) (*dns.Msg, bool, bool) {
 	if r.HardenBelowNXDOMAIN {
 		name := q.Question[0].Name
 		newQ := q.Copy()
+		labels := dns.CountLabel(name)
 		for i, end := dns.NextLabel(name, 0); !end; i, end = dns.NextLabel(name, i) {
+			labels--
+			if labels > maxHardenLabels {
+				continue
+			}
 			newQ.Question[0].Name = name[i:]
 			if a, _, ok := r.backend.Lookup(newQ); ok {
 				// With a CNAME in the answer, it's the target that doesn't exist
