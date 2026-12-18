@@ -208,6 +208,8 @@ Options:
 
 Location-based blocking requires a list of GeoName IDs of geographical entities (Continent, Country, City or Subdivision) and the GeoName ID, like `2750405` for Netherlands. The GeoName ID can be looked up in [https://www.geonames.org/](https://www.geonames.org/). Locations are read from a MAXMIND GeoIP2 database that either has to be present in `/usr/share/GeoIP/GeoLite2-City.mmdb` or is configured with the `location-db` option. Similarly, using a different location database (`/usr/share/GeoIP/GeoLite2-ASN.mmdb`) it is possible to block IP responses located in specific ASNs (Autonomous System Number). `blocklist-format` should be set to `asn` in that case.
 
+IPv6 addresses with the NAT64 prefix `64:ff9b::/96` have the location and ASN of the IPv4 address in them. Other NAT64 prefixes are not recognized.
+
 ### Examples
 
 Simple response blocklists with static rules in the configuration file.

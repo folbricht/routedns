@@ -99,7 +99,7 @@ func (m *GeoIPDB) Match(ip net.IP) (*BlocklistMatch, bool) {
 		} `maxminddb:"subdivisions"`
 	}
 
-	if err := m.geoDB.Lookup(ip, &record); err != nil {
+	if err := m.geoDB.Lookup(embeddedIP4(ip), &record); err != nil {
 		Log.Error("failed to lookup ip in geo location database",
 			"ip", ip, "error", err)
 		return nil, false
@@ -127,4 +127,16 @@ func (m *GeoIPDB) Close() error {
 
 func (m *GeoIPDB) String() string {
 	return "GeoIP-blocklist"
+}
+
+var nat64Prefix = net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+
+// embeddedIP4 returns the IPv4 address in an address with the well-known NAT64
+// prefix (RFC 6052). The databases only have the location and ASN of that one.
+// Other addresses are returned as they are.
+func embeddedIP4(ip net.IP) net.IP {
+	if nat64Prefix.Contains(ip) {
+		return ip[12:]
+	}
+	return ip
 }
