@@ -17,6 +17,7 @@ type HTTPLoader struct {
 	opt      HTTPLoaderOptions
 	fromDisk bool
 	loaded   bool // a load has succeeded before, so there is a ruleset to keep
+	maxSize  int64
 }
 
 // HTTPLoaderOptions holds options for HTTP blocklist loaders.
@@ -31,8 +32,12 @@ var _ BlocklistLoader = &HTTPLoader{}
 
 const httpTimeout = 30 * time.Minute
 
+// Limit for the size of a list after decompression, enough for about 3 million
+// domains. Lists made to use a lot of memory need up to 30 times their size.
+const maxListSize = 64 << 20
+
 func NewHTTPLoader(url string, opt HTTPLoaderOptions) *HTTPLoader {
-	l := &HTTPLoader{url, opt, opt.CacheDir != "", false}
+	l := &HTTPLoader{url, opt, opt.CacheDir != "", false, maxListSize}
 	if opt.CacheDir != "" {
 		// Clean up temp files left behind by a run that was killed mid-write.
 		removeStaleTempFiles(opt.CacheDir)
@@ -86,6 +91,8 @@ func (l *HTTPLoader) read(log *slog.Logger, reset func(), fn func(rule string) e
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("got unexpected status code %d from %s", resp.StatusCode, l.url)
 	}
+
+	resp.Body = http.MaxBytesReader(nil, resp.Body, l.maxSize)
 
 	if l.opt.CacheDir == "" {
 		return scanRules(resp.Body, fn)

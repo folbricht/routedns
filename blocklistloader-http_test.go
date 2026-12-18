@@ -1,6 +1,7 @@
 package rdns
 
 import (
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"net/http"
@@ -289,4 +290,29 @@ func TestHTTPLoaderOverlongLine(t *testing.T) {
 		require.Error(t, err, "cache-dir=%q", dir)
 		require.Empty(t, rules)
 	}
+}
+
+// Downloads are limited, the size of compressed ones is that of the content.
+func TestDownloadLimits(t *testing.T) {
+	list := strings.Repeat("example.com\n", 1<<17)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		_, _ = z.Write([]byte(list))
+		z.Close()
+	}))
+	defer srv.Close()
+
+	l := NewHTTPLoader(srv.URL, HTTPLoaderOptions{})
+	l.maxSize = int64(len(list))
+	_, err := collectRules(l)
+	require.NoError(t, err)
+
+	l.maxSize--
+	_, err = collectRules(l)
+	var tooLarge *http.MaxBytesError
+	require.ErrorAs(t, err, &tooLarge)
+
+	_, err = FetchTrustAnchorsFromURL(srv.URL)
+	require.ErrorIs(t, err, errResponseTooLarge)
 }
