@@ -71,6 +71,19 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 		return fmt.Errorf("resolver '%s': psk and psk-identity are only supported by the dtls protocol", id)
 	}
 
+	// Don't bypass a proxy that was configured
+	if r.Socks5Address != "" {
+		switch r.Protocol {
+		case "udp", "tcp", "dot":
+		case "doh":
+			if r.Transport == "quic" {
+				return fmt.Errorf("resolver '%s': socks5-address is not supported with the quic transport", id)
+			}
+		default:
+			return fmt.Errorf("resolver '%s': socks5-address is not supported by the %s protocol", id, r.Protocol)
+		}
+	}
+
 	sockOpts := rdns.SocketOptions{
 		FWMark:        r.FWMark,
 		BindInterface: r.BindInterface,

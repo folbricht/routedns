@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -427,4 +428,42 @@ psk = "0102030405060708090a0b0c0d0e0f10"
 `)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot be combined with mutual-tls")
+}
+
+// A proxy that can't be used is an error.
+func TestCheckSocks5(t *testing.T) {
+	tests := map[string]string{ // Expected error for each protocol and transport
+		`protocol = "udp"`:                         "",
+		`protocol = "tcp"`:                         "",
+		`protocol = "dot"`:                         "",
+		`protocol = "doh"`:                         "",
+		"protocol = \"doh\"\ntransport = \"tcp\"":  "",
+		"protocol = \"doh\"\ntransport = \"quic\"": "quic transport",
+		`protocol = "doq"`:                         "doq protocol",
+		`protocol = "dtls"`:                        "dtls protocol",
+		`protocol = "odoh"`:                        "odoh protocol",
+	}
+	for protocol, expected := range tests {
+		address := "192.0.2.1"
+		if strings.Contains(protocol, "doh") {
+			address = "https://192.0.2.1/dns-query"
+		}
+		err := check(t, `
+[resolvers.upstream]
+address = "`+address+`"
+target = "https://target.example.com/dns-query"
+socks5-address = "127.0.0.1:1080"
+`+protocol+`
+
+[listeners.local-udp]
+address = "127.0.0.1:5399"
+protocol = "udp"
+resolver = "upstream"
+`)
+		if expected == "" {
+			require.NoError(t, err, protocol)
+		} else {
+			require.ErrorContains(t, err, expected, protocol)
+		}
+	}
 }
