@@ -234,8 +234,11 @@ func TestDNS64SynthesizeWithCNAME(t *testing.T) {
 	// First record should be the CNAME
 	require.Equal(t, dns.TypeCNAME, a.Answer[0].Header().Rrtype)
 	require.Equal(t, "cdn.example.com.", a.Answer[0].(*dns.CNAME).Target)
-	// Second record should be the synthesized AAAA
+	// Second record should be the synthesized AAAA, owned by the CNAME
+	// target the A record belonged to rather than the queried name, so the
+	// answer does not carry a CNAME and an AAAA for the same owner.
 	require.Equal(t, dns.TypeAAAA, a.Answer[1].Header().Rrtype)
+	require.Equal(t, "cdn.example.com.", a.Answer[1].Header().Name)
 }
 
 // AAAA responses are passed through, despite there being an A record that could be used, if

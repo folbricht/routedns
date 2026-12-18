@@ -136,7 +136,7 @@ func (r *DNS64) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	}
 
 	// Synthesize AAAA records from A records
-	synthesized := r.synthesizeAAAA(aAnswer, question)
+	synthesized := r.synthesizeAAAA(aAnswer)
 	if len(synthesized) == 0 {
 		r.metrics.passthru.Add(1)
 		return answer, nil
@@ -161,7 +161,7 @@ func (r *DNS64) String() string {
 // synthesizeAAAA creates AAAA records from A records in the response.
 // CNAME records from the A response are preserved and prepended to the
 // synthesized AAAA records to maintain the CNAME chain.
-func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg, question dns.Question) []dns.RR {
+func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg) []dns.RR {
 	var cnames []dns.RR
 	var aaaa []dns.RR
 	for _, rr := range aAnswer.Answer {
@@ -177,9 +177,11 @@ func (r *DNS64) synthesizeAAAA(aAnswer *dns.Msg, question dns.Question) []dns.RR
 				ipv6 := synthesizeIPv6(prefix, ipv4)
 				aaaa = append(aaaa, &dns.AAAA{
 					Hdr: dns.RR_Header{
-						Name:   question.Name,
+						// The A record's owner, which is the CNAME target
+						// when the answer came through a CNAME chain.
+						Name:   rec.Hdr.Name,
 						Rrtype: dns.TypeAAAA,
-						Class:  question.Qclass,
+						Class:  rec.Hdr.Class,
 						Ttl:    rec.Hdr.Ttl,
 					},
 					AAAA: ipv6,
