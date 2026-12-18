@@ -30,7 +30,7 @@ A route has the following fields:
 - `invert` - Invert the result of the matching if set to `true`. Optional.
 - `doh-path` - Regexp that matches on the DoH query path the client used.
 - `listener` - Regexp that matches on the ID of the listener that first received.
-- `servername` - Regexp that matches on the TLS server name used in the TLS handshake with the listener.
+- `servername` - Regexp that matches on the TLS server name used in the TLS handshake with the listener. Names longer than 255 characters don't match.
 - `resolver` - The identifier of a resolver, group, or another router. Required.
 
 For all regular expressions, see [Syntax](https://github.com/google/re2/wiki/Syntax) on what is supported. To match case-insensitive, prefix with `(?i)`, e.g. `"(?i)example\.com$"`.

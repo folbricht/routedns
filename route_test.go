@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"net"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -64,6 +65,7 @@ func TestRoute(t *testing.T) {
 		{route: "listener", ci: ClientInfo{Listener: "listener-b"}, match: false},
 		{route: "servername", ci: ClientInfo{TLSServerName: "dns.example.com"}, match: true},
 		{route: "servername", ci: ClientInfo{TLSServerName: "dns.example.org"}, match: false},
+		{route: "servername", ci: ClientInfo{TLSServerName: strings.Repeat("a", 255) + ".example.com"}, match: false},
 		{route: "name and type", question: dns.Question{Qtype: dns.TypeMX}, match: true},
 		{route: "name and type", match: false},
 		{route: "name and type", question: dns.Question{Name: "example.org.", Qtype: dns.TypeMX}, match: false},
