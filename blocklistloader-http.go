@@ -3,6 +3,7 @@ package rdns
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,6 +36,20 @@ const httpTimeout = 30 * time.Minute
 // Limit for the size of a list after decompression, enough for about 3 million
 // domains. Lists made to use a lot of memory need up to 30 times their size.
 const maxListSize = 64 << 20
+
+// downloadClient loads blocklists and trust anchors. It follows redirects, but
+// not from HTTPS to HTTP.
+var downloadClient = &http.Client{
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("redirected from HTTPS to HTTP")
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	},
+}
 
 func NewHTTPLoader(url string, opt HTTPLoaderOptions) *HTTPLoader {
 	l := &HTTPLoader{url, opt, opt.CacheDir != "", false, maxListSize}
@@ -83,7 +98,7 @@ func (l *HTTPLoader) read(log *slog.Logger, reset func(), fn func(rule string) e
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadClient.Do(req)
 	if err != nil {
 		return err
 	}
