@@ -182,7 +182,7 @@ Example config files: [blocklist-regexp.toml](../cmd/routedns/example-config/blo
 Rather than filtering queries, response blocklists evaluate the response to a query and block anything that matches a filter-rule. There are two kinds of response blocklists: `response-blocklist-ip` and `response-blocklist-name`.
 
 - `response-blocklist-ip` blocks based on IP addresses in the response, by network IP (in CIDR notation) or geographical location. That includes the address hints in HTTPS and SVCB records.
-- `response-blocklist-name` filters based on domain names in CNAME, MX, NS, PTR and SRV records.
+- `response-blocklist-name` filters based on domain names in CNAME, MX, NS, PTR and SRV records. The strings of a TXT record are matched as one text, without anything in between.
 
 ### Configuration
 

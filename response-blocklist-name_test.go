@@ -30,6 +30,7 @@ func TestResponseBlocklistName(t *testing.T) {
 		"ptr":        {records: testRecords{answer: []string{"PTR a.evil.test."}}, blocked: ".evil.test"},
 		"srv":        {records: testRecords{answer: []string{"SRV 1 2 3 a.evil.test."}}, blocked: ".evil.test"},
 		"txt":        {records: testRecords{answer: []string{`TXT "a b" "evil c"`}}, db: regexps, blocked: "evil"},
+		"txt, split": {records: testRecords{answer: []string{`TXT "ev" "il"`}}, db: regexps, blocked: "evil"},
 		"many":       {records: testRecords{answer: []string{"CNAME good.test.", "CNAME a.evil.test.", "A 192.0.2.1"}}, blocked: ".evil.test"},
 		"authority":  {records: testRecords{ns: []string{"SOA a.evil.test. mbox. 1 2 3 4 5"}}, blocked: ".evil.test"},
 		"additional": {records: testRecords{extra: []string{"NS a.evil.test."}}, blocked: ".evil.test"},
