@@ -8,6 +8,8 @@
 
 The replace modifier applies regular expressions to query strings and replaces them before forwarding the query to the upstream resolver or modifier. The response is then mapped back to the original query, similar to NAT in a network. This can be useful to map hostnames to different domains on-the-fly or to append domain names to short hostname queries. In lab environments, one can replace a query for a production host with the equivalent lab host.
 
+Records about the zone of the new name are removed from the authority and additional sections of the response. A SOA record is kept for negative caching, but with the original query name and without the names of the primary server and mailbox.
+
 ### Configuration
 
 Replace groups are instantiated with `type = "replace"` in the groups section of the configuration.

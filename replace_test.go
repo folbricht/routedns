@@ -100,3 +100,41 @@ func TestReplaceErrorDoesNotLeakName(t *testing.T) {
 	// from it doesn't disclose the internal name.
 	require.Equal(t, "my.test.com.", q.Question[0].Name)
 }
+
+// Names in the zone of the new name are not sent to clients, but negative
+// responses can still be cached.
+func TestReplaceAuthority(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := new(dns.Msg)
+		a.SetRcode(q, dns.RcodeNameError)
+		var err error
+		a.Ns, err = parseRecords([]string{
+			"internal.test. 300 IN SOA ns.internal.test. admin.internal.test. 1 2 3 4 60",
+			"internal.test. 300 IN NS ns.internal.test.",
+		})
+		require.NoError(t, err)
+		a.Extra, err = parseRecords([]string{"ns.internal.test. 300 IN A 192.0.2.1"})
+		require.NoError(t, err)
+		a.SetEdns0(1232, false)
+		return a, nil
+	}}
+	r, err := NewReplace("test-replace", upstream, ReplaceOperation{From: `\.example\.com\.$`, To: ".internal.test."})
+	require.NoError(t, err)
+
+	q := new(dns.Msg)
+	q.SetQuestion("host.example.com.", dns.TypeA)
+	a, err := r.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.NotContains(t, a.String(), "internal")
+	require.Len(t, a.Ns, 1)
+	require.Equal(t, "host.example.com.\t300\tIN\tSOA\t. . 1 2 3 4 60", a.Ns[0].String())
+	require.Len(t, a.Extra, 1)
+	require.NotNil(t, a.IsEdns0())
+
+	// Responses to other queries are not changed
+	q.SetQuestion("host.internal.test.", dns.TypeA)
+	a, err = r.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Len(t, a.Ns, 2)
+	require.Len(t, a.Extra, 2)
+}
