@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -315,4 +316,37 @@ func TestDownloadLimits(t *testing.T) {
 
 	_, err = FetchTrustAnchorsFromURL(srv.URL)
 	require.ErrorIs(t, err, errResponseTooLarge)
+}
+
+// Redirects are followed, unless they are from HTTPS to HTTP.
+func TestDownloadRedirects(t *testing.T) {
+	list := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "example.com\n")
+	})
+	plain := httptest.NewServer(list)
+	defer plain.Close()
+	secure := httptest.NewTLSServer(list)
+	defer secure.Close()
+
+	downloadClient.Transport = secure.Client().Transport
+	defer func() { downloadClient.Transport = nil }()
+
+	redirect := func(url string) http.Handler { return http.RedirectHandler(url, http.StatusFound) }
+	fromPlain := httptest.NewServer(redirect(secure.URL))
+	defer fromPlain.Close()
+	fromSecure := httptest.NewTLSServer(redirect(secure.URL))
+	defer fromSecure.Close()
+	downgrade := httptest.NewTLSServer(redirect(plain.URL))
+	defer downgrade.Close()
+
+	for _, url := range []string{fromPlain.URL, fromSecure.URL} {
+		rules, err := collectRules(NewHTTPLoader(url, HTTPLoaderOptions{}))
+		require.NoError(t, err)
+		require.Equal(t, []string{"example.com"}, rules)
+	}
+
+	_, err := collectRules(NewHTTPLoader(downgrade.URL, HTTPLoaderOptions{}))
+	require.ErrorContains(t, err, "redirected from HTTPS to HTTP")
+	_, err = FetchTrustAnchorsFromURL(downgrade.URL)
+	require.ErrorContains(t, err, "redirected from HTTPS to HTTP")
 }
