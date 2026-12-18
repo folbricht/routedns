@@ -173,6 +173,8 @@ Becomes:
 www.paypal.com. 18 IN A 95.100.196.60
 ```
 
+If a CNAME or DNAME in the chain has a lower TTL than the remaining records, they get that TTL.
+
 ### Configuration
 
 A response collapse element is instantiated with `type = "response-collapse"` in the groups section of the configuration.

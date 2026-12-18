@@ -23,8 +23,10 @@ func TestResponseCollapse(t *testing.T) {
 		collapsedRcode int
 		collapsed      []string
 	}{
-		"chain":        {dns.TypeA, dns.RcodeSuccess, chain, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1", "example.com. 60 IN A 192.0.2.2"}},
-		"no chain":     {dns.TypeA, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1"}, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1"}},
+		"chain":    {dns.TypeA, dns.RcodeSuccess, chain, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1", "example.com. 60 IN A 192.0.2.2"}},
+		"no chain": {dns.TypeA, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1"}, dns.RcodeSuccess, []string{"example.com. 60 IN A 192.0.2.1"}},
+		"short alias": {dns.TypeA, dns.RcodeSuccess, []string{"example.com. 60 IN CNAME a.test.", "a.test. 5 IN CNAME b.test.", "b.test. 3600 IN A 192.0.2.1", "b.test. 1 IN A 192.0.2.2"},
+			dns.RcodeSuccess, []string{"example.com. 5 IN A 192.0.2.1", "example.com. 1 IN A 192.0.2.2"}},
 		"nothing left": {dns.TypeAAAA, dns.RcodeSuccess, chain, dns.RcodeRefused, nil},
 		"failure":      {dns.TypeA, dns.RcodeNameError, chain[:1], dns.RcodeNameError, chain[:1]},
 	}
