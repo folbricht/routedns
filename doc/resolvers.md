@@ -472,7 +472,9 @@ Several resolver types support connecting to upstream servers through a SOCKS5 p
 
 - [Plain DNS](#plain-dns-resolver)
 - [DNS-over-TLS](#dns-over-tls-resolver)
-- [DNS-over-HTTPS](#dns-over-https-resolver)
+- [DNS-over-HTTPS](#dns-over-https-resolver) with the `tcp` transport
+
+Configuring a proxy for other resolvers is an error, since they would connect directly.
 
 If SOCKS5 is available, the following options can be used to configure it:
 
