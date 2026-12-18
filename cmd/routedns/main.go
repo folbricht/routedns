@@ -1216,12 +1216,17 @@ func newBlocklistLoader(l list, rules []string) (rdns.BlocklistLoader, error) {
 	}
 }
 
-// The name a list is known by in logs and in the match it returns.
+// The name a list is known by in logs and in the match it returns. EDE texts can
+// send it to clients, so the parts of a URL that can have credentials are removed.
 func listName(l list) string {
-	if l.Name == "" {
+	if l.Name != "" {
+		return l.Name
+	}
+	loc, err := url.Parse(l.Source)
+	if err != nil || loc.Scheme == "" {
 		return l.Source
 	}
-	return l.Name
+	return (&url.URL{Scheme: loc.Scheme, Host: loc.Host, Path: loc.Path}).String()
 }
 
 func newBlocklistDB(l list, rules []string) (rdns.BlocklistDB, error) {
