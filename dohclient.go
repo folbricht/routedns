@@ -171,6 +171,11 @@ func NewDoHClient(id, endpoint string, opt DoHClientOptions) (*DoHClient, error)
 		return nil, fmt.Errorf("unknown protocol: '%s'", opt.Transport)
 	}
 
+	// Upstreams could redirect to services in the local network, or to plain HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
 	if opt.Method == "" {
 		opt.Method = "POST"
 	}

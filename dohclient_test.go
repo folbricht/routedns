@@ -177,6 +177,23 @@ func TestDoHClient0RTTOptions(t *testing.T) {
 	}
 }
 
+// Redirects are errors.
+func TestDoHClientRedirect(t *testing.T) {
+	for _, method := range []string{"GET", "POST"} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+		d, err := NewDoHClient("test-doh", srv.URL+"/dns-query{?dns}", DoHClientOptions{Method: method})
+		require.NoError(t, err)
+		_, err = d.Resolve(testResponseQuery(), ClientInfo{})
+		require.ErrorContains(t, err, "307")
+		require.Equal(t, int32(1), requests.Load())
+	}
+}
+
 // TestDoHClient0RTTOpcode verifies the method selection inside buildGetRequest:
 // only opcodes that are safe to replay may be sent as 0-RTT data.
 func TestDoHClient0RTTOpcode(t *testing.T) {

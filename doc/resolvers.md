@@ -184,7 +184,7 @@ The idle connection timeout is set with the resolver-level `idle-timeout` option
 
 ### Configuration
 
-DoH resolvers are instantiated with `protocol = "doh"` in the resolvers section. The `address` is the full endpoint URL. The port defaults to `443` when the URL does not carry one.
+DoH resolvers are instantiated with `protocol = "doh"` in the resolvers section. The `address` is the full endpoint URL. The port defaults to `443` when the URL does not carry one. HTTP redirects are not followed.
 
 Options:
 
@@ -251,7 +251,7 @@ ODoH ([RFC9230](https://datatracker.ietf.org/doc/rfc9230/)) is intended to impro
 
 ### Configuration
 
-ODoH resolvers are instantiated with `protocol = "odoh"` in the resolvers section. The endpoint, certificate and mTLS options all describe the connection to the **proxy**; the target is reached by the proxy on the client's behalf, so it takes no certificate or bootstrap options of its own. No default port is applied to the address.
+ODoH resolvers are instantiated with `protocol = "odoh"` in the resolvers section. The endpoint, certificate and mTLS options all describe the connection to the **proxy**; the target is reached by the proxy on the client's behalf, so it takes no certificate or bootstrap options of its own. No default port is applied to the address. HTTP redirects are not followed.
 
 Options:
 
