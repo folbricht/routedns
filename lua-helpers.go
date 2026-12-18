@@ -31,6 +31,19 @@ func luaArray[T any](v lua.Value) ([]T, error) {
 	return values, nil
 }
 
+// luaChargeArray counts reading an array against the limits of the script, 64 bytes
+// and one step for each element. Other values are free.
+func luaChargeArray(c *lua.Call, v lua.Value) error {
+	if v.Kind() != lua.KindTable {
+		return nil
+	}
+	table, err := v.As[*lua.Table]()
+	if err != nil {
+		return nil
+	}
+	return c.Charge(64 * table.Len())
+}
+
 // luaTable makes a Lua array of values, each converted by fn.
 func luaTable[T any](values []T, fn func(T) lua.Value) *lua.Table {
 	table := lua.NewTable(len(values), 0)
