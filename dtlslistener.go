@@ -33,12 +33,9 @@ type DTLSListenerOptions struct {
 // NewDTLSListener returns an instance of a DNS-over-DTLS listener.
 func NewDTLSListener(id, addr string, opt DTLSListenerOptions, resolver Resolver) *DTLSListener {
 	return &DTLSListener{
-		id: id,
-		Server: &dns.Server{
-			Addr:    addr,
-			Handler: listenHandler(id, "dtls", addr, resolver, opt.AllowedNet),
-		},
-		opt: opt,
+		id:     id,
+		Server: newStreamServer(addr, "", listenHandler(id, "dtls", addr, resolver, opt.AllowedNet)),
+		opt:    opt,
 	}
 }
 

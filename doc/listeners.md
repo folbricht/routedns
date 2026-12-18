@@ -21,6 +21,8 @@ Common options for all listeners:
 - `fwmark` - Linux firewall mark (`SO_MARK`) to set on the listening socket. Used for netfilter matching and policy routing. Optional, Linux only, integer. See [Firewall Mark and Interface Binding](resolvers.md#firewall-mark-and-interface-binding).
 - `bind-if` - Bind the listening socket to a specific network interface (`SO_BINDTODEVICE`). Useful for VRFs or restricting a listener to one interface. Optional, Linux only. See [Firewall Mark and Interface Binding](resolvers.md#firewall-mark-and-interface-binding).
 
+Listeners using `tcp`, `dot` or `dtls` resolve up to 100 queries of a connection at the same time. The responses can be in a different order than the queries.
+
 Secure listeners, such as DNS-over-TLS, DNS-over-HTTPS, DNS-over-DTLS, DNS-over-QUIC and Admin support additional options to configure certificates, keys and peer validation.
 
 - `server-crt` - Server certificate file. Required.
