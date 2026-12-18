@@ -241,6 +241,57 @@ func TestDNS64SynthesizeWithCNAME(t *testing.T) {
 	require.Equal(t, "cdn.example.com.", a.Answer[1].Header().Name)
 }
 
+// Synthesized records can't be used for longer than the response saying there are no AAAA records.
+func TestDNS64SynthesizeTTL(t *testing.T) {
+	tests := map[string]struct {
+		soaTTL int // In the response to the AAAA query, -1 for no SOA
+		aTTL   uint32
+		want   uint32
+	}{
+		"soa lower":     {60, 3600, 60},
+		"a lower":       {3600, 60, 60},
+		"no soa":        {-1, 3600, 600},
+		"no soa, short": {-1, 60, 60},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			upstream := &TestResolver{
+				ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+					a := new(dns.Msg)
+					a.SetReply(q)
+					if q.Question[0].Qtype == dns.TypeA {
+						a.Answer = []dns.RR{
+							&dns.A{
+								Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: test.aTTL},
+								A:   net.IP{1, 2, 3, 4},
+							},
+						}
+					} else if test.soaTTL >= 0 {
+						a.Ns = []dns.RR{
+							&dns.SOA{
+								Hdr:  dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: uint32(test.soaTTL)},
+								Ns:   "ns.example.com.",
+								Mbox: "admin.example.com.",
+							},
+						}
+					}
+					return a, nil
+				},
+			}
+			d, err := NewDNS64("test", upstream, DNS64Options{})
+			require.NoError(t, err)
+
+			q := new(dns.Msg)
+			q.SetQuestion("example.com.", dns.TypeAAAA)
+			a, err := d.Resolve(q, ClientInfo{})
+			require.NoError(t, err)
+			require.Len(t, a.Answer, 1)
+			require.Equal(t, dns.TypeAAAA, a.Answer[0].Header().Rrtype)
+			require.Equal(t, test.want, a.Answer[0].Header().Ttl)
+		})
+	}
+}
+
 // AAAA responses are passed through, despite there being an A record that could be used, if
 // the client set the DO bit or the lookup failed.
 func TestDNS64PassthroughAAAA(t *testing.T) {
