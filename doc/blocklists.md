@@ -12,7 +12,7 @@ Query blocklists can be added to resolver-chains to prevent further processing o
 
 The blocklist group supports 7 types of blocklist formats:
 
-- `regexp` - The entire query string is matched against a list of regular expressions and NXDOMAIN returned if a match is found. See [Syntax](https://github.com/google/re2/wiki/Syntax) for details on what is supported.
+- `regexp` - The entire query string is matched against a list of regular expressions and NXDOMAIN returned if a match is found. See [Syntax](https://github.com/google/re2/wiki/Syntax) for details on what is supported. Only load lists in this format from servers you trust, and via HTTPS. Regular expressions can be made to use a lot of memory, and even a small list can be enough to crash RouteDNS. Prefer the `domain` formats for lists from others.
 - `domain` - A list of domains with some wildcard capabilities. Also results in an NXDOMAIN. Entries in the list are matched as follows:
   - `domain.com` matches just domain.com and no sub-domains.
   - `.domain.com` matches domain.com and all sub-domains.

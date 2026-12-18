@@ -176,6 +176,8 @@ ODoH ([RFC9230](https://datatracker.ietf.org/doc/rfc9230/)) improves the privacy
 
 By default the ODoH listener listens on `/proxy` and `/dns-query`. Additionally, it will host its HPKE config under `/.well-known/odohconfigs`. If `odoh-mode = "proxy"` is set, it will only listen and handle ODoH proxy requests on `/proxy`. If set to target the listener will only handle the ODoH queries on `/dns-query`.
 
+In `proxy` and `dual` mode, clients choose the server that queries are sent to. This can be any host name, including those of servers in the internal network. Clients can send requests to HTTPS services there that they couldn't reach themselves, if the proxy trusts the certificate. The response is only returned if it's from an ODoH target, but clients see the status code. Run the proxy on a machine that can't reach internal services, or use a firewall to block its connections to them, and restrict who can use it with `allowed-net` or `mutual-tls`.
+
 ### Configuration
 
 ODoH listeners are instantiated with `protocol = "odoh"` in the listeners section. The port defaults to `443` when the address does not carry one.
