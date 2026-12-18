@@ -245,6 +245,15 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		// could reject 0-RTT data too.
 		resp, stage, err = d.exchange(ctx, conn, rAddr, b, false)
 	}
+	if lost := (*doqConnLostError)(nil); errors.As(err, &lost) && replaySafe && ctx.Err() == nil {
+		// The connection died under the query, for example because the server
+		// lost its state and answered with a stateless reset. The query never
+		// got an answer, so send it once more. getStream finds the connection
+		// closed and dials a new one. Only for queries that are safe to send
+		// twice, since the server may have processed this one already.
+		d.log.Debug("connection lost, retrying query on a new connection", "error", err)
+		resp, stage, err = d.exchange(ctx, conn, rAddr, b, replaySafe)
+	}
 	if err != nil {
 		d.metrics.err.Add(stage, 1)
 		return nil, err
@@ -289,10 +298,31 @@ func (d *DoQClient) String() string {
 // response without its prefix. On failure it also returns the stage that
 // failed, for the error metric.
 func (d *DoQClient) exchange(ctx context.Context, conn *quicConnection, rAddr *net.UDPAddr, query []byte, replaySafe bool) (resp []byte, stage string, err error) {
-	stream, early, err := conn.getStream(ctx, rAddr, replaySafe, d.log)
+	stream, qc, early, err := conn.getStream(ctx, rAddr, replaySafe, d.log)
 	if err != nil {
 		return nil, "getstream", err
 	}
+	// Packets received so far. If none arrive while the query waits, the
+	// server has not even acknowledged it.
+	received := qc.ConnectionStats().PacketsReceived
+	defer func() {
+		if err == nil {
+			return
+		}
+		switch {
+		case qc.Context().Err() != nil || isConnClosedError(err):
+			// The connection itself is gone, not just this query.
+			err = &doqConnLostError{err: err}
+		case isNetTimeout(err) && qc.ConnectionStats().PacketsReceived == received:
+			// Not a single packet from the server for the whole query timeout,
+			// not even an ACK for the query: it has lost the connection without
+			// telling us, as a server does that restarted and sends no stateless
+			// resets. quic-go would keep it until its idle timeout and every
+			// query until then would time out too. Replace it now.
+			d.log.Debug("no packets from the server during the query, replacing the connection")
+			conn.retire(qc, rAddr, d.log)
+		}
+	}()
 	defer func() {
 		// Always stop reading, or the connection keeps the stream until its end
 		// was read. Unread data in it takes up the flow control window that all
@@ -441,14 +471,14 @@ func newQuicConnection(lAddr net.IP, tlsConfig *tls.Config, config *quic.Config,
 // replaySafe=false, and the stream is then not handed out until the
 // connection's handshake has completed. early reports a stream opened before
 // the handshake completed. ctx bounds every wait in here.
-func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, replaySafe bool, log *slog.Logger) (stream *quic.Stream, early bool, err error) {
-	conn, err := s.connection(ctx, rAddr, nil, log)
+func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, replaySafe bool, log *slog.Logger) (stream *quic.Stream, conn *quic.Conn, early bool, err error) {
+	conn, err = s.connection(ctx, rAddr, nil, log)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	stream, early, err = openStream(ctx, conn, replaySafe)
 	if err == nil || ctx.Err() != nil {
-		return stream, early, err
+		return stream, conn, early, err
 	}
 
 	// A connection replaced when it was full may have free streams again.
@@ -461,7 +491,7 @@ func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, repl
 			select {
 			case <-c.HandshakeComplete():
 				if stream, early, err := openStream(ctx, c, replaySafe); err == nil {
-					return stream, early, nil
+					return stream, c, early, nil
 				}
 			default:
 			}
@@ -473,7 +503,7 @@ func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, repl
 		"error", err,
 	)
 	if conn, err = s.connection(ctx, rAddr, conn, log); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	stream, early, err = openStream(ctx, conn, replaySafe)
 	if err != nil {
@@ -481,7 +511,52 @@ func (s *quicConnection) getStream(ctx context.Context, rAddr *net.UDPAddr, repl
 			"error", err,
 		)
 	}
-	return stream, early, err
+	return stream, conn, early, err
+}
+
+// retire closes a connection whose server has stopped responding and starts
+// dialling a new one, unless it was already replaced. Unlike a connection that
+// is only full, it isn't kept for the queries still on it: they can't get an
+// answer either.
+func (s *quicConnection) retire(dead *quic.Conn, rAddr *net.UDPAddr, log *slog.Logger) {
+	s.mu.Lock()
+	if s.conn == dead && s.dial == nil {
+		s.conn = nil
+		dial := &quicDial{done: make(chan struct{})}
+		s.dial = dial
+		go s.runDial(dial, rAddr, log)
+	}
+	s.mu.Unlock()
+	// Closing waits for the connection to shut down, which no query should
+	// have to sit through.
+	go func() { _ = dead.CloseWithError(DOQNoError, "") }()
+}
+
+// doqConnLostError marks a query that failed because its connection closed.
+type doqConnLostError struct{ err error }
+
+func (e *doqConnLostError) Error() string { return e.err.Error() }
+func (e *doqConnLostError) Unwrap() error { return e.err }
+
+// isNetTimeout reports whether err is a timeout, such as a passed stream
+// deadline.
+func isNetTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// isConnClosedError reports whether err says the whole connection closed: a
+// stateless reset, an idle timeout, or a close by the server.
+func isConnClosedError(err error) bool {
+	var (
+		reset  *quic.StatelessResetError
+		idle   *quic.IdleTimeoutError
+		appErr *quic.ApplicationError
+		trErr  *quic.TransportError
+	)
+	return errors.As(err, &reset) || errors.As(err, &idle) ||
+		(errors.As(err, &appErr) && appErr.Remote) ||
+		(errors.As(err, &trErr) && trErr.Remote)
 }
 
 // connection returns the current QUIC connection, dialling one if there is

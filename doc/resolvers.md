@@ -400,6 +400,8 @@ RouteDNS keeps upstream connections open between queries rather than reconnectin
 
 If a `udp`, `tcp`, `dot` or `dtls` connection closes while queries are waiting for a response, they are sent again on a new connection. That's done once for a query, and within its `query-timeout`.
 
+A `doq` connection that closes under a query, for example because the server answered with a stateless reset after losing its state, gets the same treatment for queries that are safe to replay (QUERY and NOTIFY). A server that loses a connection without sending a reset doesn't answer on it anymore. When a query times out without a single packet from the server, not even an acknowledgement, the connection is replaced right away instead of after the idle timeout.
+
 If the option is not set, each protocol applies its own default:
 
 | Protocol | Default idle timeout |
