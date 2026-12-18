@@ -433,8 +433,6 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 		return nil, err
 	}
 
-	// enable TLS session caching for session resumption and 0-RTT
-	tlsConfig.ClientSessionCache = tls.NewLRUClientSessionCache(100)
 	if tlsConfig.ServerName == "" {
 		tlsConfig.ServerName = u.Hostname()
 	}
@@ -559,8 +557,12 @@ type dohQUICPool struct {
 func newDoHQUICPool(tlsConfig *tls.Config, quicConfig *quic.Config, dial func(context.Context, string, *tls.Config, *quic.Config) (*quic.Conn, error)) *dohQUICPool {
 	p := new(dohQUICPool)
 	for i := range p.transports {
+		// Cache TLS sessions for resumption and 0-RTT. Not for all connections
+		// together, since quic-go modifies a session when it's resumed.
+		c := tlsConfig.Clone()
+		c.ClientSessionCache = tls.NewLRUClientSessionCache(100)
 		p.transports[i] = &http3.Transport{
-			TLSClientConfig: tlsConfig,
+			TLSClientConfig: c,
 			QUICConfig:      quicConfig,
 			Dial:            dial,
 

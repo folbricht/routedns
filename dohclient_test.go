@@ -60,6 +60,10 @@ func TestDoHQUICSlowQueries(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// The other connections could all resume the TLS session of the first one
+	_, err = c.Resolve(testResponseQuery(), ClientInfo{})
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 	for range slow {
 		wg.Go(func() {
@@ -77,7 +81,7 @@ func TestDoHQUICSlowQueries(t *testing.T) {
 
 // Another connection is only used if the ones before it have enough requests.
 func TestDoHQUICPool(t *testing.T) {
-	p := newDoHQUICPool(nil, nil, nil)
+	p := newDoHQUICPool(new(tls.Config), nil, nil)
 	for i := range maxDoHQUICConnections * minDoHQUICRequests {
 		require.Equal(t, i/minDoHQUICRequests, p.add())
 	}
