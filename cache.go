@@ -4,6 +4,7 @@ import (
 	"expvar"
 	"math"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,8 +298,10 @@ func (r *Cache) answerFromCache(q *dns.Msg) (*dns.Msg, bool, bool) {
 		for i, end := dns.NextLabel(name, 0); !end; i, end = dns.NextLabel(name, i) {
 			newQ.Question[0].Name = name[i:]
 			if a, _, ok := r.backend.Lookup(newQ); ok {
-				// With a CNAME in the answer, it's the target that doesn't exist
-				if a.Rcode == dns.RcodeNameError && len(a.Answer) == 0 {
+				// With a CNAME in the answer, it's the target that doesn't exist. Without
+				// a SOA it's not from the zone, but a blocklist for example, and only
+				// about this name.
+				if a.Rcode == dns.RcodeNameError && len(a.Answer) == 0 && hasSOA(a) {
 					return nxdomain(q), false, true
 				}
 				break
@@ -307,6 +310,10 @@ func (r *Cache) answerFromCache(q *dns.Msg) (*dns.Msg, bool, bool) {
 	}
 
 	return nil, false, false
+}
+
+func hasSOA(a *dns.Msg) bool {
+	return slices.ContainsFunc(a.Ns, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeSOA })
 }
 
 func (r *Cache) storeInCache(query, answer *dns.Msg) {

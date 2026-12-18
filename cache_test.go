@@ -320,8 +320,11 @@ func TestCacheHardenBelowNXDOMAIN(t *testing.T) {
 		"dot in the label":       {name: `www\.gone.test.`, qtype: dns.TypeA},
 		"not cached for type":    {name: "www.gone.test.", qtype: dns.TypeAAAA},
 		"below alias of missing": {name: "www.alias.test.", qtype: dns.TypeA},
+		"below blocked name":     {name: "www.blocked.test.", qtype: dns.TypeA},
 		"disabled":               {name: "www.gone.test.", qtype: dns.TypeA, disabled: true},
 	}
+	soa, err := dns.NewRR("test. 60 IN SOA ns.test. admin.test. 1 2 3 4 60")
+	require.NoError(t, err)
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &TestResolver{
@@ -331,8 +334,12 @@ func TestCacheHardenBelowNXDOMAIN(t *testing.T) {
 					switch qName(q) {
 					case "gone.test.":
 						a.Rcode = dns.RcodeNameError
+						a.Ns = []dns.RR{soa}
+					case "blocked.test.":
+						a.Rcode = dns.RcodeNameError
 					case "alias.test.":
 						a.Rcode = dns.RcodeNameError
+						a.Ns = []dns.RR{soa}
 						a.Answer = []dns.RR{&dns.CNAME{
 							Hdr:    dns.RR_Header{Name: "alias.test.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60},
 							Target: "missing.test.",
@@ -350,7 +357,7 @@ func TestCacheHardenBelowNXDOMAIN(t *testing.T) {
 				require.Equal(t, q.Question, a.Question)
 				return a
 			}
-			for _, name := range []string{"exists.gone.test.", "gone.test.", "exists.test.", "alias.test."} {
+			for _, name := range []string{"exists.gone.test.", "gone.test.", "exists.test.", "alias.test.", "blocked.test."} {
 				resolve(name, dns.TypeA)
 			}
 			hits := r.HitCount()
