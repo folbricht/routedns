@@ -2,6 +2,7 @@ package rdns
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"expvar"
 	"net"
@@ -183,8 +184,22 @@ type limitedTCPConn struct {
 	remove       func()
 	writeTimeout time.Duration
 
+	handshake     context.Context // Done after the TLS handshake. Nil if the size isn't limited.
+	handshakeSize int
+
 	mu       sync.Mutex
 	deadline time.Time // Set by the server
+}
+
+func (c *limitedTCPConn) Read(b []byte) (int, error) {
+	n, err := c.TCPConn.Read(b)
+	if c.handshake != nil && c.handshake.Err() == nil {
+		c.handshakeSize += n
+		if c.handshakeSize > maxTCPHandshake {
+			return 0, errors.New("tls handshake too large")
+		}
+	}
+	return n, err
 }
 
 func (c *limitedTCPConn) SetDeadline(t time.Time) error {
@@ -220,17 +235,69 @@ func (c *limitedTCPConn) Close() error {
 	return c.TCPConn.Close()
 }
 
+// Bytes a client can send before the end of the handshake if it's asked for a
+// certificate. Certificates are decoded before they're verified, and can then need
+// almost 80 times the memory.
+const (
+	maxTCPHandshake  = 16384
+	maxQUICHandshake = 32768 // Includes 0-RTT queries
+)
+
+// limitTCPHandshake returns a config that limits the size of the handshake on
+// connections of a limitedTCPListener if clients are asked for a certificate.
+func limitTCPHandshake(config *tls.Config) *tls.Config {
+	if config == nil || config.ClientAuth == tls.NoClientCert {
+		return config
+	}
+	config = config.Clone()
+	getConfig := config.GetConfigForClient
+	config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if conn, ok := hello.Conn.(*limitedTCPConn); ok {
+			conn.handshake = hello.Context()
+		}
+		if getConfig != nil {
+			return getConfig(hello)
+		}
+		return nil, nil
+	}
+	return config
+}
+
+// limitQUICHandshake closes the connection if the client sends too much before the
+// end of the handshake. There's no limit for that in quic-go, so check regularly.
+func limitQUICHandshake(conn *quic.Conn, code quic.ApplicationErrorCode) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-conn.HandshakeComplete():
+			return
+		case <-conn.Context().Done():
+			return
+		case <-ticker.C:
+			if conn.ConnectionStats().BytesReceived > maxQUICHandshake {
+				_ = conn.CloseWithError(code, "handshake too large")
+				return
+			}
+		}
+	}
+}
+
 // addQUIC adds a connection until it's closed. The code is sent to the client if
-// that's because of the limit.
-func (l *connLimiter) addQUIC(conn *quic.Conn, code quic.ApplicationErrorCode) {
+// that's because of a limit.
+func (l *connLimiter) addQUIC(conn *quic.Conn, config *tls.Config, code quic.ApplicationErrorCode) {
 	remove := l.add(conn.RemoteAddr(), func() { _ = conn.CloseWithError(code, "too many connections") })
 	context.AfterFunc(conn.Context(), remove)
+	if config.ClientAuth != tls.NoClientCert {
+		go limitQUICHandshake(conn, code)
+	}
 }
 
 // limitedHTTP3Listener limits the number of connections of an HTTP/3 server.
 type limitedHTTP3Listener struct {
 	*quic.EarlyListener
-	limiter *connLimiter
+	limiter   *connLimiter
+	tlsConfig *tls.Config
 }
 
 func (l *limitedHTTP3Listener) Accept(ctx context.Context) (*quic.Conn, error) {
@@ -238,7 +305,7 @@ func (l *limitedHTTP3Listener) Accept(ctx context.Context) (*quic.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.limiter.addQUIC(conn, quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad))
+	l.limiter.addQUIC(conn, l.tlsConfig, quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad))
 	return conn, nil
 }
 

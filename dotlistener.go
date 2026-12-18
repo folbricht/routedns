@@ -52,7 +52,7 @@ func (s DoTListener) Start() error {
 	if err != nil {
 		return err
 	}
-	s.Server.Listener = tls.NewListener(ln, s.Server.TLSConfig)
+	s.Server.Listener = tls.NewListener(ln, limitTCPHandshake(s.Server.TLSConfig))
 	return s.ActivateAndServe()
 }
 

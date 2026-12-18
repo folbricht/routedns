@@ -1,11 +1,18 @@
 package rdns
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -182,4 +189,87 @@ func TestListenerWriteTimeout(t *testing.T) {
 			require.Zero(t, limiter.count)
 		})
 	}
+}
+
+// Clients that are asked for a certificate can't send a large one, even if it's valid.
+func TestListenerHandshakeSize(t *testing.T) {
+	ca, err := tls.LoadX509KeyPair("testdata/ca.crt", "testdata/ca.key")
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(ca.Certificate[0])
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certificate := func(names int) tls.Certificate {
+		crt, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			DNSNames:     slices.Repeat([]string{"client.test"}, names),
+		}, caCert, &key.PublicKey, ca.PrivateKey)
+		require.NoError(t, err)
+		return tls.Certificate{Certificate: [][]byte{crt}, PrivateKey: key}
+	}
+	small, large := certificate(500), certificate(8000) // 7 KB and 104 KB
+
+	// Return an error if the listener closes the connection
+	dialTCP := func(addr string, config *tls.Config) error {
+		conn, err := tls.Dial("tcp", addr, config)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if _, err = conn.Read(make([]byte, 1)); isTimeout(err) {
+			return nil
+		}
+		return err
+	}
+	dialQUIC := func(protocol string) func(string, *tls.Config) error {
+		return func(addr string, config *tls.Config) error {
+			udpAddr, err := net.ResolveUDPAddr("udp", addr)
+			require.NoError(t, err)
+			udpConn, err := net.ListenUDP("udp", nil)
+			require.NoError(t, err)
+			defer udpConn.Close()
+			config.NextProtos = []string{protocol}
+			// The size is checked regularly, so don't complete the handshake before
+			conn, err := quic.Dial(t.Context(), &stallingPacketConn{PacketConn: udpConn, remaining: 2 * maxQUICHandshake}, udpAddr, config, nil)
+			if err != nil {
+				return err
+			}
+			defer conn.CloseWithError(0, "")
+			select {
+			case <-conn.Context().Done():
+				return context.Cause(conn.Context())
+			case <-time.After(500 * time.Millisecond):
+				return nil
+			}
+		}
+	}
+	for protocol, dial := range map[string]func(string, *tls.Config) error{
+		"dot":      dialTCP,
+		"doh":      dialTCP,
+		"doh-quic": dialQUIC("h3"),
+		"doq":      dialQUIC("doq"),
+	} {
+		t.Run(protocol, func(t *testing.T) {
+			addr := startTestListener(t, protocol, ListenOptions{}, true, new(TestResolver))
+			require.NoError(t, dial(addr, &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{small}}))
+			require.Error(t, dial(addr, &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{large}}))
+		})
+	}
+}
+
+// stallingPacketConn drops everything after a number of bytes.
+type stallingPacketConn struct {
+	net.PacketConn
+	remaining int
+}
+
+func (c *stallingPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.remaining -= len(b); c.remaining < 0 {
+		return len(b), nil
+	}
+	return c.PacketConn.WriteTo(b, addr)
 }
