@@ -55,7 +55,18 @@ func (r *TTLModifier) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	// Run the modifier function if any
 	var modified bool
 	if r.SelectFunc != nil {
+		var ttls []uint32
+		iterateOverAnswerRRHeader(a, func(h *dns.RR_Header) { ttls = append(ttls, h.Ttl) })
 		modified = r.SelectFunc(r, a)
+
+		// The TTL of records validated with DNSSEC is limited by their signatures,
+		// so it can't be raised to that of other records
+		if a.AuthenticatedData {
+			iterateOverAnswerRRHeader(a, func(h *dns.RR_Header) {
+				h.Ttl = min(h.Ttl, ttls[0])
+				ttls = ttls[1:]
+			})
+		}
 	}
 
 	// Apply min/max to the results

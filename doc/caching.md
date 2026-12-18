@@ -180,6 +180,8 @@ Options:
 
 `ttl-min` and `ttl-max` are optional, but if configured define a floor/ceiling regardless of what `ttl-select` function is given.
 
+`ttl-select` doesn't raise the TTL of any record if the response is authenticated with DNSSEC (it has the AD flag), so that caches don't keep it for longer than the signatures are valid. `ttl-min` still does.
+
 ### Examples
 
 TTL modifier that returns responses with TTL of between 1h and one day:

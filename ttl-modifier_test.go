@@ -67,6 +67,28 @@ func TestTTLModifier(t *testing.T) {
 	}
 }
 
+// Responses validated with DNSSEC are not kept for longer because of other records.
+func TestTTLModifierAuthenticated(t *testing.T) {
+	upstream := &TestResolver{ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+		a := responseWithCode(q, dns.RcodeSuccess)
+		a.AuthenticatedData = true
+		var err error
+		if a.Answer, err = parseRecords([]string{"example.com. 60 IN A 192.0.2.1"}); err != nil {
+			return nil, err
+		}
+		a.Extra, err = parseRecords([]string{"example.org. 86400 IN A 192.0.2.1"})
+		return a, err
+	}}
+	for name, f := range map[string]TTLSelectFunc{
+		"first": TTLSelectFirst, "last": TTLSelectLast, "highest": TTLSelectHighest, "average": TTLSelectAverage,
+	} {
+		r := NewTTLModifier("test-ttl", upstream, TTLModifierOptions{SelectFunc: f})
+		a, err := r.Resolve(testResponseQuery(), ClientInfo{})
+		require.NoError(t, err)
+		require.Equal(t, []uint32{60}, answerTTLs(a), name)
+	}
+}
+
 // The values don't fit in an int on 32-bit platforms.
 func TestTTLModifierLargeValues(t *testing.T) {
 	q := new(dns.Msg)
