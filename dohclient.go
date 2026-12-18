@@ -315,7 +315,7 @@ func (d *DoHClient) String() string {
 // Check the HTTP response status code and parse out the response DNS message.
 func (d *DoHClient) responseFromHTTP(q *dns.Msg, resp *http.Response) (*dns.Msg, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		d.metrics.err.Add(fmt.Sprintf("http%d", resp.StatusCode), 1)
+		d.metrics.err.Add(httpStatusMetric(resp.StatusCode), 1)
 		return nil, fmt.Errorf("unexpected status code %d", resp.StatusCode)
 	}
 	rb, err := readBoundedBody(resp.Body, maxDoHResponseSize)
@@ -338,6 +338,15 @@ func (d *DoHClient) responseFromHTTP(q *dns.Msg, resp *http.Response) (*dns.Msg,
 	}
 	d.metrics.response.Add(rCode(a), 1)
 	return a, nil
+}
+
+// httpStatusMetric returns the name of the error metric for an HTTP status. There's
+// only one for invalid ones, since metrics are never removed.
+func httpStatusMetric(status int) string {
+	if status < 100 || status > 599 {
+		return "http-invalid"
+	}
+	return fmt.Sprintf("http%d", status)
 }
 
 func dohTcpTransport(opt DoHClientOptions) (http.RoundTripper, error) {

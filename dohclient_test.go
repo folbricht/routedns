@@ -294,6 +294,15 @@ func TestDoHClientResponseSizeLimit(t *testing.T) {
 	}
 }
 
+// Upstreams can't create any number of metrics.
+func TestHTTPStatusMetric(t *testing.T) {
+	require.Equal(t, "http404", httpStatusMetric(404))
+	require.Equal(t, "http599", httpStatusMetric(599))
+	for _, status := range []int{-1, 0, 99, 600, 123456} {
+		require.Equal(t, "http-invalid", httpStatusMetric(status))
+	}
+}
+
 // The HTTP header of a response is limited as well, with all transports and in the
 // ODoH proxy.
 func TestDoHResponseHeaderSizeLimit(t *testing.T) {

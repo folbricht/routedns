@@ -125,7 +125,7 @@ func (d *ODoHClient) String() string {
 // Check the HTTP response status code, parse out the response DNS message and decrypt it.
 func (d *ODoHClient) decodeProxyResponse(q *dns.Msg, resp *http.Response, queryContext odoh.QueryContext) (*dns.Msg, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		d.proxy.metrics.err.Add(fmt.Sprintf("http%d", resp.StatusCode), 1)
+		d.proxy.metrics.err.Add(httpStatusMetric(resp.StatusCode), 1)
 		return nil, fmt.Errorf("unexpected status code %d", resp.StatusCode)
 	}
 	if resp.Header.Get("content-type") != ODOH_CONTENT_TYPE {
