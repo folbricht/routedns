@@ -134,7 +134,7 @@ Example config files: [edns0-modifier.toml](../cmd/routedns/example-config/edns0
 
 `type = "response-minimize"`
 
-This element passes all queries to its upstream resolver and strips all Extra and NS records from the response, making responses smaller. The EDNS0 record is kept, as it holds protocol information such as extended errors.
+This element passes all queries to its upstream resolver and strips all Extra and NS records from the response, making responses smaller. The EDNS0 record is kept, as it holds protocol information such as extended errors. The `cache-harden-below-nxdomain` option of a [cache](caching.md#cache) needs the SOA record, so it has no effect if the cache is in front of this element. It can be used the other way around.
 
 ### Configuration
 
