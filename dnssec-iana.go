@@ -37,7 +37,7 @@ func FetchTrustAnchorsFromURL(url string) ([]TrustAnchor, error) {
 		return nil, err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
