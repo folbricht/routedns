@@ -3,6 +3,7 @@
 package rdns
 
 import (
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -886,6 +887,39 @@ end`,
 	_, err = r.Resolve(q, ClientInfo{})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "step limit exceeded")
+}
+
+// Arrays a script assigns count against its limits.
+func TestLuaArrayLimit(t *testing.T) {
+	tests := map[string]struct{ value, assign string }{
+		"message":      {`txt`, `msg.answer = array`},
+		"options":      {`dau`, `opt.option = array`},
+		"record":       {`"text"`, `txt.txt = array`},
+		"new record":   {`"text"`, `RR.new({rtype = TypeTXT, txt = array})`},
+		"option field": {`1`, `dau.algcode = array`},
+		"new option":   {`1`, `EDNS0_DAU.new(array)`},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r, err := NewLua("test-lua", LuaOptions{Script: fmt.Sprintf(`
+function Resolve(msg, ci)
+	local opt = OPT.new()
+	local txt = RR.new({rtype = TypeTXT})
+	local dau = EDNS0_DAU.new()
+	local array = {}
+	for i = 1, 2000 do
+		array[i] = %s
+	end
+	for i = 1, 1000 do
+		%s
+	end
+	return nil, nil
+end`, test.value, test.assign)})
+			require.NoError(t, err)
+			_, err = r.Resolve(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), ClientInfo{})
+			require.ErrorContains(t, err, "limit exceeded")
+		})
+	}
 }
 
 // The top level of a script runs when it is loaded, so one that does not return

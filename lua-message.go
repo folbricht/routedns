@@ -42,6 +42,9 @@ func luaMessageType() []lua.Option {
 			}),
 			lua.Meta("__newindex", func(c *lua.Call) error {
 				msg := c.Arg[*dns.Msg](0)
+				if err := luaChargeArray(c, c.Value(2)); err != nil {
+					return err
+				}
 				switch fieldName := c.Arg[string](1); fieldName {
 				case "questions":
 					questions, err := luaArray[*dns.Question](c.Value(2))

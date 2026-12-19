@@ -227,6 +227,9 @@ func luaEDNS0Type[E any, T interface {
 				if err != nil {
 					return err
 				}
+				if err := luaChargeArray(c, c.Value(2)); err != nil {
+					return err
+				}
 				if err := field.set(e, c.Value(2)); err != nil {
 					return c.ArgError(2, err.Error())
 				}
@@ -240,6 +243,9 @@ func luaEDNS0Type[E any, T interface {
 				for i, field := range fields {
 					if c.Len() < i+1 {
 						break
+					}
+					if err := luaChargeArray(c, c.Value(i)); err != nil {
+						return err
 					}
 					if err := field.set(e, c.Value(i)); err != nil {
 						return c.ArgError(i, err.Error())
