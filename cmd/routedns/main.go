@@ -1414,7 +1414,8 @@ func stopNetNSListener(id string, ln rdns.Listener, startErr <-chan error) {
 			rdns.Log.Warn("error stopping listener", "id", id, "error", err)
 		}
 		select {
-		case <-startErr:
+		case err := <-startErr:
+			rdns.Log.Debug("listener stopped", "id", id, "error", err)
 			return
 		case <-time.After(retryInterval):
 			if attempt >= maxAttempts {
