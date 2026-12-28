@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -152,7 +153,7 @@ func (d *Socks5Dialer) resolveLocal(address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if net.ParseIP(host) != nil {
+	if _, err := netip.ParseAddr(host); err == nil {
 		return address, nil
 	}
 	timeout := d.opt.UDPTimeout

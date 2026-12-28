@@ -3,6 +3,7 @@ package rdns
 import (
 	"crypto/tls"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -238,7 +239,7 @@ func resolveEndpointAddr(address string) string {
 	if err != nil {
 		return address
 	}
-	if net.ParseIP(host) != nil {
+	if _, err := netip.ParseAddr(host); err == nil {
 		return address
 	}
 	ips, err := net.LookupIP(host)
@@ -252,12 +253,11 @@ func resolveEndpointAddr(address string) string {
 // Priority: family-specific (V4/V6) > generic (LocalAddr) > nil.
 func selectLocalAddr(target string, localAddr, localAddrV4, localAddrV6 net.IP) net.IP {
 	host, _, _ := net.SplitHostPort(target)
-	ip := net.ParseIP(host)
-	if ip != nil {
-		if ip.To4() != nil && localAddrV4 != nil {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Is4() && localAddrV4 != nil {
 			return localAddrV4
 		}
-		if ip.To4() == nil && localAddrV6 != nil {
+		if addr.Is6() && localAddrV6 != nil {
 			return localAddrV6
 		}
 	}

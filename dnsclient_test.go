@@ -28,6 +28,7 @@ func TestSelectLocalAddr(t *testing.T) {
 		{"v6 target, only generic", "[2001:db8::1]:53", generic, nil, nil, generic},
 		{"v4 target, no v4 specific", "1.2.3.4:53", generic, nil, v6, generic},
 		{"v6 target, no v6 specific", "[2001:db8::1]:53", generic, v4, nil, generic},
+		{"v6 link-local with zone target with v6 addr", "[fe80::1%eth0]:53", generic, v4, v6, v6},
 		{"hostname target, all set", "example.com:53", generic, v4, v6, generic}, // selectLocalAddr doesn't resolve hostnames; callers must use resolveEndpointAddr first
 		{"all nil", "1.2.3.4:53", nil, nil, nil, nil},
 	}
@@ -65,6 +66,13 @@ func TestResolveEndpointAddr(t *testing.T) {
 			},
 		},
 		{
+			"ip6 link-local with zone passthrough",
+			"[fe80::1%eth0]:53",
+			func(t *testing.T, result string) {
+				require.Equal(t, "[fe80::1%eth0]:53", result)
+			},
+		},
+		{
 			"hostname resolved",
 			"localhost:53",
 			func(t *testing.T, result string) {
@@ -89,6 +97,22 @@ func TestResolveEndpointAddr(t *testing.T) {
 			tt.checkFn(t, result)
 		})
 	}
+}
+
+func TestValidEndpointIPv6Zone(t *testing.T) {
+	require.NoError(t, validEndpoint("[fe80::1%eth0]:53"))
+	require.NoError(t, validEndpoint("[2001:db8::1]:53"))
+	require.NoError(t, validEndpoint("dns.google:53"))
+	require.Error(t, validEndpoint("[fe80::1%]:53"))
+}
+
+func TestNewDTLSClientIPv6Zone(t *testing.T) {
+	c, err := NewDTLSClient("dtls-zone", "[fe80::1%eth0]:853", DTLSClientOptions{})
+	require.NoError(t, err)
+	c2, err := NewDTLSClient("dtls-zone-bootstrap", "dns.example:853", DTLSClientOptions{BootstrapAddr: "fe80::1%eth0"})
+	require.NoError(t, err)
+	require.Equal(t, "[fe80::1%eth0]:853", c.endpoint)
+	require.Equal(t, "[fe80::1%eth0]:853", c2.endpoint)
 }
 
 // Clients can't ask for responses that are larger than what can be received from upstream.

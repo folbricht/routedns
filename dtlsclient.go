@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -76,7 +77,7 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 
 	// If a bootstrap address was provided, use the IP for the connection.
 	if opt.BootstrapAddr != "" {
-		if net.ParseIP(opt.BootstrapAddr) == nil {
+		if _, err := netip.ParseAddr(opt.BootstrapAddr); err != nil {
 			return nil, fmt.Errorf("failed to parse bootstrap address '%s'", opt.BootstrapAddr)
 		}
 		endpoint = net.JoinHostPort(opt.BootstrapAddr, port)

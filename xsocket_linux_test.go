@@ -257,3 +257,24 @@ func TestSockaddrFor(t *testing.T) {
 		}
 	}
 }
+
+func TestSockaddrForIPv6Zone(t *testing.T) {
+	lo, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Skip("no lo interface")
+	}
+	domain, sa, err := sockaddrFor("udp6", "[fe80::1%lo]:53")
+	if err != nil {
+		t.Fatalf("sockaddrFor IPv6 zone: %v", err)
+	}
+	if domain != unix.AF_INET6 {
+		t.Fatalf("domain = %d, want %d", domain, unix.AF_INET6)
+	}
+	sa6, ok := sa.(*unix.SockaddrInet6)
+	if !ok {
+		t.Fatalf("expected *unix.SockaddrInet6, got %T", sa)
+	}
+	if sa6.ZoneId != uint32(lo.Index) {
+		t.Fatalf("ZoneId = %d, want %d", sa6.ZoneId, lo.Index)
+	}
+}

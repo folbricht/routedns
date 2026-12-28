@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -301,6 +302,7 @@ func sockaddrFor(network, address string) (int, unix.Sockaddr, error) {
 	ipVersion := networkIPVersion(network)
 
 	var ip net.IP
+	var zone string
 	switch {
 	case host == "":
 		if ipVersion == 4 {
@@ -309,7 +311,10 @@ func sockaddrFor(network, address string) (int, unix.Sockaddr, error) {
 			ip = net.IPv6unspecified
 		}
 	default:
-		if ip = net.ParseIP(host); ip == nil {
+		if a, err := netip.ParseAddr(host); err == nil {
+			ip = net.IP(a.AsSlice())
+			zone = a.Zone()
+		} else {
 			lookupNet := "ip"
 			switch ipVersion {
 			case 4:
@@ -335,7 +340,21 @@ func sockaddrFor(network, address string) (int, unix.Sockaddr, error) {
 		return 0, nil, fmt.Errorf("address %q is not IPv6 but network is %q", address, network)
 	}
 
+	var zoneID uint32
+	if zone != "" && ip.To4() == nil {
+		if ifi, err := net.InterfaceByName(zone); err == nil {
+			zoneID = uint32(ifi.Index)
+		} else if id, err := strconv.ParseUint(zone, 10, 32); err == nil {
+			zoneID = uint32(id)
+		} else {
+			return 0, nil, fmt.Errorf("resolving zone %q in %q: %w", zone, address, err)
+		}
+	}
+
 	domain, sa := sockaddrFromIP(ip, port)
+	if sa6, ok := sa.(*unix.SockaddrInet6); ok {
+		sa6.ZoneId = zoneID
+	}
 	return domain, sa, nil
 }
 
