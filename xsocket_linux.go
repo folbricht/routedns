@@ -342,13 +342,11 @@ func sockaddrFor(network, address string) (int, unix.Sockaddr, error) {
 
 	var zoneID uint32
 	if zone != "" && ip.To4() == nil {
-		if ifi, err := net.InterfaceByName(zone); err == nil {
-			zoneID = uint32(ifi.Index)
-		} else if id, err := strconv.ParseUint(zone, 10, 32); err == nil {
-			zoneID = uint32(id)
-		} else {
-			return 0, nil, fmt.Errorf("resolving zone %q in %q: %w", zone, address, err)
+		id, err := strconv.ParseUint(zone, 10, 32)
+		if err != nil {
+			return 0, nil, fmt.Errorf("numeric zone ID required for xsocket in %q: %w", address, err)
 		}
+		zoneID = uint32(id)
 	}
 
 	domain, sa := sockaddrFromIP(ip, port)

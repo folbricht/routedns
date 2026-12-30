@@ -72,6 +72,9 @@ func NewDTLSClient(id, endpoint string, opt DTLSClientOptions) (*DTLSClient, err
 	serverName := strings.TrimSuffix(opt.ServerName, ".")
 	if serverName == "" {
 		serverName = strings.TrimSuffix(host, ".")
+		if addr, err := netip.ParseAddr(serverName); err == nil {
+			serverName = addr.WithZone("").String()
+		}
 	}
 	dtlsOptions := append(slices.Clone(opt.DTLSOptions), dtls.WithServerName(serverName))
 

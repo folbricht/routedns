@@ -254,6 +254,7 @@ func resolveEndpointAddr(address string) string {
 func selectLocalAddr(target string, localAddr, localAddrV4, localAddrV6 net.IP) net.IP {
 	host, _, _ := net.SplitHostPort(target)
 	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
 		if addr.Is4() && localAddrV4 != nil {
 			return localAddrV4
 		}

@@ -107,6 +107,11 @@ func socks5SockOptsDialer(ns *NetNS, sockOpts SocketOptions, timeout time.Durati
 }
 
 func (d *Socks5Dialer) Dial(network string, address string) (net.Conn, error) {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil && addr.Zone() != "" {
+			return nil, fmt.Errorf("zoned IPv6 address %q is not supported over SOCKS5", address)
+		}
+	}
 	if d.opt.ResolveLocal {
 		var err error
 		if address, err = d.resolveLocal(address); err != nil {

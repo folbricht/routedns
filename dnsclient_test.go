@@ -29,6 +29,7 @@ func TestSelectLocalAddr(t *testing.T) {
 		{"v4 target, no v4 specific", "1.2.3.4:53", generic, nil, v6, generic},
 		{"v6 target, no v6 specific", "[2001:db8::1]:53", generic, v4, nil, generic},
 		{"v6 link-local with zone target with v6 addr", "[fe80::1%eth0]:53", generic, v4, v6, v6},
+		{"v4-mapped v6 target with v4 addr", "[::ffff:127.0.0.1]:53", generic, v4, v6, v4},
 		{"hostname target, all set", "example.com:53", generic, v4, v6, generic}, // selectLocalAddr doesn't resolve hostnames; callers must use resolveEndpointAddr first
 		{"all nil", "1.2.3.4:53", nil, nil, nil, nil},
 	}
