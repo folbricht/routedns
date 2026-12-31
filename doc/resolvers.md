@@ -518,7 +518,10 @@ Options:
 - `netns` - Namespace name or absolute path. Available on listeners and resolvers. Mutually exclusive with `xsocket`.
 - `xsocket` - Path to an `xsocket-server` Unix socket, see below. Available on listeners and resolvers.
 
-Note: IPv6 link-local zone IDs (e.g. `[fe80::1%eth0]:53`) are supported in upstream addresses, but numeric zone IDs (e.g. `[fe80::1%5]:53`) should be used with `netns` and `xsocket` because Go caches interface names process-wide across namespaces.
+IPv6 link-local addresses need a zone, which is the name or index of an interface, e.g. `[fe80::1%eth0]:53` or `[fe80::1%5]:53`. When combined with these options, use the index of the interface in the target namespace, as shown by `ip link`:
+
+- With `xsocket`, the zone has to be an index. Names can't be looked up in the namespace of the `xsocket-server`.
+- With `netns`, a name can refer to the wrong interface, since names are cached for the whole process and not per namespace.
 
 ### Examples
 

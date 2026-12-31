@@ -270,6 +270,33 @@ func TestSocks5DialerResolveLocal(t *testing.T) {
 	require.Equal(t, int32(3), lookups.Load())
 }
 
+// The proxy never gets an address with a zone, which it would take for a name.
+func TestSocks5DialerZone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	var connections atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			conn.Close()
+		}
+	}()
+
+	for _, resolveLocal := range []bool{false, true} {
+		d := NewSocks5Dialer(ln.Addr().String(), Socks5DialerOptions{TCPTimeout: time.Second, UDPTimeout: time.Second, ResolveLocal: resolveLocal})
+		for _, network := range []string{"tcp", "udp"} {
+			_, err := d.Dial(network, "[fe80::1%eth0]:53")
+			require.ErrorContains(t, err, "zoned IPv6 address")
+		}
+	}
+	require.Zero(t, connections.Load())
+}
+
 // Datagrams the proxy received from others than the upstream are ignored.
 func TestSocks5DialerUDPSender(t *testing.T) {
 	relay, err := net.ListenPacket("udp", "127.0.0.1:0")
