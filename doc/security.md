@@ -59,6 +59,11 @@ Validates DNSSEC signatures on responses from upstream resolvers. The validator 
 
 Responses with signatures can be too large for plain DNS over UDP, and truncated ones fail validation. When using such an upstream resolver, [retry truncated responses](caching.md#retrying-truncated-responses) over TCP.
 
+Validating a response can take several lookups of DNSKEY and DS records. The validator sends those to its upstream resolver without any information about the client. Elements that treat clients differently should therefore be in front of the validator, not behind it:
+
+- [Routers](routing.md) - Use a separate validator for each route that needs one, see the example below. If the router is behind the validator, routes that match on the client, such as those with `source` or `listener`, don't apply to the lookups. Validation then fails if they end up at a resolver with a different version of the zone, or if there's no route for them.
+- [Rate limiters](#rate-limiter) - If the rate limiter is behind the validator, the lookups for all clients are counted together. Once they exceed the limit, validation can fail for any client.
+
 By default, the validator uses the built-in IANA root trust anchors (KSK-2017 and KSK-2024). Custom trust anchors can be provided to override the defaults, or the validator can fetch them from a URL at startup.
 
 ### Configuration
@@ -85,6 +90,24 @@ Simple DNSSEC validation with default trust anchors:
 [groups.dnssec-validated]
 type = "dnssec-validator"
 resolvers = ["cloudflare-dot"]
+```
+
+Separate validators for internal and other clients. The router is in front of them, so that the lookups for each response go to the resolver it's from:
+
+```toml
+[groups.internal-validated]
+type = "dnssec-validator"
+resolvers = ["internal-dns"]
+
+[groups.external-validated]
+type = "dnssec-validator"
+resolvers = ["cloudflare-dot"]
+
+[routers.router1]
+routes = [
+  { source = "10.0.0.0/8", resolver = "internal-validated" },
+  { resolver = "external-validated" },
+]
 ```
 
 Auto-fetch trust anchors from IANA:
