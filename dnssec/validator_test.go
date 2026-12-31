@@ -128,6 +128,17 @@ func TestValidateWithResolverKeys(t *testing.T) {
 		require.ErrorIs(t, validate(unsigned, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.1")}, nil), ErrInsecureDelegation)
 	}
 
+	// Servers of unsigned zones don't have to know DS
+	noDS := func(q *dns.Msg) (*dns.Msg, error) {
+		if q.Question[0].Name == "www.child." {
+			return new(dns.Msg).SetRcode(q, dns.RcodeServerFailure), nil
+		}
+		return unsigned.v.resolver(q)
+	}
+	require.NotNil(t, v.ks.getDNSKEY("child."))
+	answer := response("www.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.1")}, nil)
+	require.ErrorIs(t, v.ValidateWithResolver(answer, noDS), ErrInsecureDelegation)
+
 	// A response still needs a signature from the version of the zone it's from
 	require.NoError(t, validate(internal, internal.signed(t, "www.child. 300 IN A 192.0.2.1"), nil))
 	require.ErrorIs(t, validate(internal, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.66")}, nil), ErrBogusDenial)
@@ -165,7 +176,7 @@ func TestValidateLooksUpKeysAgain(t *testing.T) {
 	require.ErrorIs(t, validate(forged...), ErrSignatureInvalid)
 	require.Equal(t, 3, lookups)
 
-	// Not if another lookup failed
+	// Not if there was no response to another lookup
 	lookupErr = errors.New("timeout")
 	require.ErrorIs(t, validate(unsignedRR(t, "www.sub.child. 300 IN A 192.0.2.1")), lookupErr)
 	require.Equal(t, 1, lookups)

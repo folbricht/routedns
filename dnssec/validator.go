@@ -116,7 +116,7 @@ type validation struct {
 	keys         map[string][]*dns.DNSKEY // Keys of zones looked up for this response
 	usedCache    bool                     // Set if keys from the cache were used
 	skipCache    bool                     // Don't use keys from the cache
-	lookupFailed bool                     // Set if a DNS query failed
+	lookupFailed bool                     // Set if a DNS query got no response
 
 	noDS      map[string]bool // Names without DS, true if it's an insecure delegation
 	hashes    map[nsec3Hash]string
@@ -182,7 +182,10 @@ func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.M
 	err := val.validate(answer)
 	if err != nil && val.usedCache && !val.lookupFailed && !errors.Is(err, ErrInsecureDelegation) && !errors.Is(err, ErrLimitExceeded) {
 		// The cached keys could be from a resolver with another version of the zone, or
-		// outdated. Try again without them, but within the same limits.
+		// outdated. Try again without them, but within the same limits. That includes
+		// failed lookups, since the zone that is in the cache might not be signed here
+		// and its server might not support DS. Not if there was no response, since that
+		// can take a long time.
 		val.skipCache = true
 		val.signers = nil
 		err = val.validate(answer)
@@ -632,7 +635,6 @@ func (v *validation) lookup(name string, rrtype uint16) (rrset []dns.RR, sigs []
 		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: %w", dns.TypeToString[rrtype], name, err)
 	}
 	if a.Rcode != dns.RcodeSuccess && a.Rcode != dns.RcodeNameError {
-		v.lookupFailed = true
 		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: rcode %s", dns.TypeToString[rrtype], name, dns.RcodeToString[a.Rcode])
 	}
 	rrsets, allSigs := groupRRsByTypeAndName(a.Answer)
