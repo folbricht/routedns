@@ -3,6 +3,9 @@ package dnssec
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,21 +131,127 @@ func TestValidateWithResolverKeys(t *testing.T) {
 		require.ErrorIs(t, validate(unsigned, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.1")}, nil), ErrInsecureDelegation)
 	}
 
-	// Servers of unsigned zones don't have to know DS
-	noDS := func(q *dns.Msg) (*dns.Msg, error) {
-		if q.Question[0].Name == "www.child." {
-			return new(dns.Msg).SetRcode(q, dns.RcodeServerFailure), nil
-		}
-		return unsigned.v.resolver(q)
-	}
-	require.NotNil(t, v.ks.getDNSKEY("child."))
-	answer := response("www.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.1")}, nil)
-	require.ErrorIs(t, v.ValidateWithResolver(answer, noDS), ErrInsecureDelegation)
-
 	// A response still needs a signature from the version of the zone it's from
 	require.NoError(t, validate(internal, internal.signed(t, "www.child. 300 IN A 192.0.2.1"), nil))
 	require.ErrorIs(t, validate(internal, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.66")}, nil), ErrBogusDenial)
 	require.Error(t, validate(internal, external.signed(t, "www.child. 300 IN A 192.0.2.66"), nil)) // Random keys can have the same tag
+}
+
+// The result for a response doesn't depend on the keys that are in the cache. Compare it
+// between an empty cache and one with keys from any version of the zones, including those
+// from the same one.
+func TestValidateCacheDoesNotChangeResult(t *testing.T) {
+	type version struct {
+		name      string
+		resolver  func(q *dns.Msg) (*dns.Msg, error)
+		responses map[string]*dns.Msg
+	}
+	var versions []version
+	var anchors []*dns.DS
+	for i := range 2 { // Different keys
+		env := newSignedChildEnv(t)
+		anchors = append(anchors, env.v.anchors["."]...)
+		for _, name := range []string{"signed", "child. unsigned", "sub.child. unsigned", "sub.child. not a zone"} {
+			answers, authority := maps.Clone(env.answer), maps.Clone(env.authority)
+			remove := func(zone string) {
+				delete(answers, rrsetKey{zone, dns.TypeDS})
+				delete(answers, rrsetKey{zone, dns.TypeDNSKEY})
+			}
+			a := env.signed(t, "www.child. 300 IN A 192.0.2.1")
+			subA := []dns.RR{unsignedRR(t, "www.sub.child. 300 IN A 192.0.2.1")}
+			cname := env.signed(t, "alias.child. 300 IN CNAME www.sub.child.")
+			noData := env.nsec(t, "www.child.", "child.", dns.TypeTXT)
+			ns := env.signed(t, "child. 300 IN NS ns.child.")
+			switch name {
+			case "signed":
+				subA = append(subA, signRRset(t, env.subZSK, env.subZSKpriv, env.now, subA))
+			case "child. unsigned":
+				remove("child.")
+				remove("sub.child.")
+				nsec, sig := signNSEC(t, env.rootZSK, env.rootZSKpriv, env.now, "child.", "d.", []uint16{dns.TypeNS})
+				authority[rrsetKey{"child.", dns.TypeDS}] = []dns.RR{nsec, sig}
+				a, cname, noData, ns = a[:1], cname[:1], nil, ns[:1]
+			case "sub.child. unsigned":
+				remove("sub.child.")
+				authority[rrsetKey{"sub.child.", dns.TypeDS}] = env.nsec(t, "sub.child.", "t.child.", dns.TypeNS)
+			case "sub.child. not a zone":
+				remove("sub.child.")
+				authority[rrsetKey{"sub.child.", dns.TypeDS}] = env.nsec(t, "sub.child.", "www.sub.child.", dns.TypeTXT)
+				authority[rrsetKey{"www.sub.child.", dns.TypeDS}] = env.nsec(t, "www.sub.child.", "t.child.", dns.TypeA)
+				subA = env.signed(t, subA[0].String())
+			}
+			versions = append(versions, version{
+				name: fmt.Sprintf("%s (%d)", name, i),
+				resolver: func(q *dns.Msg) (*dns.Msg, error) {
+					key := rrsetKey{q.Question[0].Name, q.Question[0].Qtype}
+					a := new(dns.Msg).SetReply(q)
+					a.Answer, a.Ns = answers[key], authority[key]
+					return a.Copy(), nil
+				},
+				responses: map[string]*dns.Msg{
+					"child":   response("www.child.", dns.TypeA, dns.RcodeSuccess, a, ns),
+					"sub":     response("www.sub.child.", dns.TypeA, dns.RcodeSuccess, subA, ns),
+					"cname":   response("alias.child.", dns.TypeA, dns.RcodeSuccess, slices.Concat(cname, subA), ns),
+					"no data": response("www.child.", dns.TypeA, dns.RcodeSuccess, nil, noData),
+					"forged":  response("www.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{unsignedRR(t, "www.child. 300 IN A 192.0.2.66")}, nil),
+				},
+			})
+		}
+	}
+	// Servers don't have to support DS, which matters for names that aren't zones
+	servers := map[string]func(q *dns.Msg) (*dns.Msg, error){
+		"DS supported": nil,
+		"DS refused": func(q *dns.Msg) (*dns.Msg, error) {
+			return new(dns.Msg).SetRcode(q, dns.RcodeServerFailure), nil
+		},
+		"DS ignored": func(q *dns.Msg) (*dns.Msg, error) { return nil, errors.New("timeout") },
+	}
+
+	newValidator := func(zones map[string]keystoreEntry) *Validator {
+		v := NewValidator()
+		v.anchors["."] = anchors
+		maps.Copy(v.ks.zones, zones)
+		return v
+	}
+	caches := make(map[string]map[string]keystoreEntry)
+	for _, cached := range versions {
+		for _, name := range []string{"child", "sub"} {
+			v := newValidator(nil)
+			_ = v.ValidateWithResolver(cached.responses[name].Copy(), cached.resolver)
+			require.NotEmpty(t, v.ks.zones)
+			caches[cached.name+" "+name] = v.ks.zones
+		}
+	}
+	seen := make(map[string]bool)
+	for _, version := range versions {
+		for server, noDS := range servers {
+			resolver := func(q *dns.Msg) (*dns.Msg, error) {
+				if noDS != nil && strings.HasPrefix(q.Question[0].Name, "www.") {
+					return noDS(q)
+				}
+				return version.resolver(q)
+			}
+			for name, answer := range version.responses {
+				validate := func(zones map[string]keystoreEntry) string {
+					answer := answer.Copy()
+					err := newValidator(zones).ValidateWithResolver(answer, resolver)
+					result := "bogus"
+					if err == nil {
+						result = "secure"
+					} else if errors.Is(err, ErrInsecureDelegation) {
+						result = "insecure"
+					}
+					seen[result] = true
+					return fmt.Sprintf("%s\n%v\n%v", result, answer.Answer, answer.Ns)
+				}
+				expected := validate(nil)
+				for cache, zones := range caches {
+					require.Equal(t, expected, validate(zones), "%s, %s, %s, cached: %s", version.name, name, server, cache)
+				}
+			}
+		}
+	}
+	require.Len(t, seen, 3)
 }
 
 // Keys are only looked up again if the cached ones could be the reason for a failure.
@@ -176,10 +285,10 @@ func TestValidateLooksUpKeysAgain(t *testing.T) {
 	require.ErrorIs(t, validate(forged...), ErrSignatureInvalid)
 	require.Equal(t, 3, lookups)
 
-	// Not if there was no response to another lookup
+	// It stops at the first one that fails
 	lookupErr = errors.New("timeout")
 	require.ErrorIs(t, validate(unsignedRR(t, "www.sub.child. 300 IN A 192.0.2.1")), lookupErr)
-	require.Equal(t, 1, lookups)
+	require.Equal(t, 2, lookups)
 }
 
 func TestFindKeysByTag(t *testing.T) {

@@ -113,10 +113,9 @@ type validation struct {
 	nsSigs   map[rrsetKey][]*dns.RRSIG
 	signers  map[rrsetKey]string // Set by nsSigners()
 
-	keys         map[string][]*dns.DNSKEY // Keys of zones looked up for this response
-	usedCache    bool                     // Set if keys from the cache were used
-	skipCache    bool                     // Don't use keys from the cache
-	lookupFailed bool                     // Set if a DNS query got no response
+	keys      map[string][]*dns.DNSKEY // Keys of zones looked up for this response
+	usedCache bool                     // Set if keys from the cache were used
+	skipCache bool                     // Don't use keys from the cache
 
 	noDS      map[string]bool // Names without DS, true if it's an insecure delegation
 	hashes    map[nsec3Hash]string
@@ -180,12 +179,11 @@ func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.M
 	val := v.newValidation(answer.Ns)
 	val.resolver = resolver
 	err := val.validate(answer)
-	if err != nil && val.usedCache && !val.lookupFailed && !errors.Is(err, ErrInsecureDelegation) && !errors.Is(err, ErrLimitExceeded) {
+	if err != nil && val.usedCache && !errors.Is(err, ErrInsecureDelegation) && !errors.Is(err, ErrLimitExceeded) {
 		// The cached keys could be from a resolver with another version of the zone, or
 		// outdated. Try again without them, but within the same limits. That includes
-		// failed lookups, since the zone that is in the cache might not be signed here
-		// and its server might not support DS. Not if there was no response, since that
-		// can take a long time.
+		// failed lookups, which might not be needed without the cached keys. The server
+		// of an unsigned zone doesn't have to support DS for example.
 		val.skipCache = true
 		val.signers = nil
 		err = val.validate(answer)
@@ -631,7 +629,6 @@ func (v *validation) lookup(name string, rrtype uint16) (rrset []dns.RR, sigs []
 	q.MsgHdr.CheckingDisabled = true
 	a, err := v.resolver(q)
 	if err != nil {
-		v.lookupFailed = true
 		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: %w", dns.TypeToString[rrtype], name, err)
 	}
 	if a.Rcode != dns.RcodeSuccess && a.Rcode != dns.RcodeNameError {
