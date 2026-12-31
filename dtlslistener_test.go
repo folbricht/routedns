@@ -387,3 +387,47 @@ func TestDTLSClientServerName(t *testing.T) {
 		})
 	}
 }
+
+// The zone of an address is only meant for this host. It's not sent to the server and
+// not part of the name in its certificate.
+func TestDTLSClientServerNameZone(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("fe80::1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+
+	serverNames := make(chan string, 1)
+	addr := startTestDTLSListener(t, DTLSListenerOptions{DTLSOptions: []dtls.ServerOption{
+		dtls.WithGetCertificate(func(info *dtls.ClientHelloInfo) (*tls.Certificate, error) {
+			select {
+			case serverNames <- info.ServerName:
+			default:
+			}
+			return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+		}),
+	}}, new(TestResolver))
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+
+	// Connects to the bootstrap address, but expects the one in the endpoint
+	c, err := NewDTLSClient("test-dtls-zone", net.JoinHostPort("fe80::1%eth0", port), DTLSClientOptions{
+		BootstrapAddr: host,
+		DTLSOptions:   []dtls.ClientOption{dtls.WithRootCAs(roots)},
+		QueryTimeout:  time.Second,
+	})
+	require.NoError(t, err)
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	_, err = c.Resolve(q, ClientInfo{})
+	require.NoError(t, err)
+	require.Empty(t, <-serverNames)
+}
