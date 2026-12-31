@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -106,6 +107,11 @@ func socks5SockOptsDialer(ns *NetNS, sockOpts SocketOptions, timeout time.Durati
 }
 
 func (d *Socks5Dialer) Dial(network string, address string) (net.Conn, error) {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil && addr.Zone() != "" {
+			return nil, fmt.Errorf("zoned IPv6 address %q is not supported over SOCKS5", address)
+		}
+	}
 	if d.opt.ResolveLocal {
 		var err error
 		if address, err = d.resolveLocal(address); err != nil {
@@ -152,7 +158,7 @@ func (d *Socks5Dialer) resolveLocal(address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if net.ParseIP(host) != nil {
+	if _, err := netip.ParseAddr(host); err == nil {
 		return address, nil
 	}
 	timeout := d.opt.UDPTimeout

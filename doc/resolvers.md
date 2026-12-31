@@ -516,6 +516,8 @@ Options:
 - `netns` - Namespace name or absolute path. Available on listeners and resolvers. Mutually exclusive with `xsocket`.
 - `xsocket` - Path to an `xsocket-server` Unix socket, see below. Available on listeners and resolvers.
 
+Note: IPv6 link-local zone IDs (e.g. `[fe80::1%eth0]:53`) are supported in upstream addresses, but numeric zone IDs (e.g. `[fe80::1%5]:53`) should be used with `netns` and `xsocket` because Go caches interface names process-wide across namespaces.
+
 ### Examples
 
 Listen in a container namespace, resolve in the host namespace:

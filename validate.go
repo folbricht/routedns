@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -17,8 +18,8 @@ func validEndpoint(addr string) error {
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("invalid port: %w", err)
 	}
-	// See if we have a valid IP
-	if ip := net.ParseIP(host); ip != nil {
+	// See if we have a valid IP (including IPv6 with optional zone ID)
+	if _, err := netip.ParseAddr(host); err == nil {
 		return nil
 	}
 	return validHostname(host)
