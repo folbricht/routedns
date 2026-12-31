@@ -9,11 +9,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"golang.org/x/sys/unix"
 )
 
@@ -276,4 +279,98 @@ func TestSockaddrForIPv6Zone(t *testing.T) {
 	if _, _, err := sockaddrFor("udp6", "[fe80::1%lo]:53"); err == nil {
 		t.Fatal("expected error for named zone in xsocket sockaddrFor")
 	}
+}
+
+// QUIC clients send to an address instead of connecting the socket, so they have to
+// reject named zones themselves.
+func TestQUICXSocketNamedZone(t *testing.T) {
+	netns := &NetNS{XSocket: startFakeXSocketServer(t, 0)}
+	doq, err := NewDoQClient("test-doq", "[fe80::1%eth0]:853", DoQClientOptions{NetNS: netns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doh, err := NewDoHClient("test-doh", "https://[fe80::1%25eth0]/dns-query", DoHClientOptions{Transport: "quic", NetNS: netns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Resolver{doq, doh} {
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		_, err := r.Resolve(q, ClientInfo{})
+		if err == nil || !strings.Contains(err.Error(), "numeric zone ID required") {
+			t.Fatalf("%s: expected an error for the named zone, got %v", r, err)
+		}
+	}
+}
+
+// Clients can be bound to a link-local address, using the zone of the upstream.
+func TestLinkLocalLocalAddr(t *testing.T) {
+	ip, ifi := linkLocalAddr(t)
+	pc, err := net.ListenUDP("udp6", &net.UDPAddr{IP: ip, Zone: ifi.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		_ = w.WriteMsg(new(dns.Msg).SetReply(q))
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { pc.Close() })
+	port := strconv.Itoa(pc.LocalAddr().(*net.UDPAddr).Port)
+	named := net.JoinHostPort(ip.String()+"%"+ifi.Name, port)
+	numeric := net.JoinHostPort(ip.String()+"%"+strconv.Itoa(ifi.Index), port)
+	netns := &NetNS{XSocket: startFakeXSocketServer(t, 0)}
+
+	for _, opt := range []struct {
+		endpoint string
+		netns    *NetNS
+	}{{named, nil}, {numeric, nil}, {numeric, netns}} {
+		c, err := NewDNSClient("test-dns", opt.endpoint, "udp", DNSClientOptions{LocalAddrV6: ip, NetNS: opt.netns})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := new(dns.Msg)
+		q.SetQuestion("example.com.", dns.TypeA)
+		if _, err := c.Resolve(q, ClientInfo{}); err != nil {
+			t.Fatalf("%+v: %v", opt, err)
+		}
+
+		// QUIC clients bind the socket when they're created
+		u := "https://" + strings.Replace(opt.endpoint, "%", "%25", 1) + "/dns-query"
+		for _, v4 := range []net.IP{nil, net.IPv4(127, 0, 0, 1)} {
+			if _, err := NewDoQClient("test-doq", opt.endpoint, DoQClientOptions{LocalAddrV4: v4, LocalAddrV6: ip, NetNS: opt.netns}); err != nil {
+				t.Fatalf("doq %+v: %v", opt, err)
+			}
+			if _, err := NewDoHClient("test-doh", u, DoHClientOptions{Transport: "quic", LocalAddrV4: v4, LocalAddrV6: ip, NetNS: opt.netns}); err != nil {
+				t.Fatalf("doh %+v: %v", opt, err)
+			}
+		}
+
+		// With TCP, there's no server, but binding the socket has to work
+		doh, err := NewDoHClient("test-doh", u, DoHClientOptions{LocalAddrV6: ip, NetNS: opt.netns})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := doh.Resolve(q, ClientInfo{}); !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("doh %+v: expected connection refused, got %v", opt, err)
+		}
+	}
+}
+
+// linkLocalAddr returns a link-local IPv6 address of this host, and its interface.
+func linkLocalAddr(t *testing.T) (net.IP, net.Interface) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ifi := range ifs {
+		addrs, _ := ifi.Addrs()
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if ok && n.IP.To4() == nil && n.IP.IsLinkLocalUnicast() && ifi.Flags&net.FlagUp != 0 {
+				return n.IP, ifi
+			}
+		}
+	}
+	t.Skip("no link-local IPv6 address")
+	return nil, net.Interface{}
 }

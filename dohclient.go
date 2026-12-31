@@ -405,7 +405,7 @@ func dohTcpTransport(opt DoHClientOptions) (http.RoundTripper, error) {
 			if opt.NetNS.usesXSocket() {
 				return dialXSocket(opt.NetNS.XSocket, network, addr, opt.SocketOptions, localAddr, connectTimeout)
 			}
-			d := net.Dialer{Timeout: connectTimeout, LocalAddr: &net.TCPAddr{IP: localAddr}, Control: opt.SocketOptions.dialerControl()}
+			d := net.Dialer{Timeout: connectTimeout, LocalAddr: &net.TCPAddr{IP: localAddr, Zone: localAddrZone(localAddr, addr)}, Control: opt.SocketOptions.dialerControl()}
 			if opt.NetNS.isSet() {
 				d.FallbackDelay = noFallbackDelay
 			}
@@ -444,10 +444,15 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 		quicConfig.MaxIdleTimeout = opt.IdleTimeout
 	}
 
+	target := net.JoinHostPort(u.Hostname(), "0")
+	if opt.BootstrapAddr != "" {
+		target = net.JoinHostPort(opt.BootstrapAddr, "0")
+	}
+
 	// When both V4 and V6 local addresses are specified, create two QUIC transports
 	// since a UDP socket bound to an IPv4 address cannot reach IPv6 endpoints and vice versa.
 	if opt.LocalAddrV4 != nil && opt.LocalAddrV6 != nil {
-		return dohDualStackQuicTransport(opt, tlsConfig, quicConfig)
+		return dohDualStackQuicTransport(target, opt, tlsConfig, quicConfig)
 	}
 
 	lAddr := net.IPv4zero
@@ -462,7 +467,7 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 	}
 
 	// Initialize the local UDP connection, it'll be re-used for all connections
-	udpConn, err := ListenUDPInNetNS(context.Background(), opt.NetNS, "udp", &net.UDPAddr{IP: lAddr, Port: 0}, opt.SocketOptions)
+	udpConn, err := ListenUDPInNetNS(context.Background(), opt.NetNS, "udp", &net.UDPAddr{IP: lAddr, Port: 0, Zone: localAddrZone(lAddr, target)}, opt.SocketOptions)
 	if err != nil {
 		Log.Error("couldn't listen on UDP socket on local address", "error", err, "local", lAddr.String())
 		return nil, err
@@ -486,6 +491,9 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 		if err != nil {
 			return nil, err
 		}
+		if err := checkXSocketZone(opt.NetNS, rAddr); err != nil {
+			return nil, err
+		}
 		return dialFunc(ctx, rAddr, tlsConfig, config)
 	}
 
@@ -495,14 +503,14 @@ func dohQuicTransport(endpoint string, opt DoHClientOptions) (http.RoundTripper,
 // dohDualStackQuicTransport creates a dual-stack QUIC transport with separate
 // UDP sockets for IPv4 and IPv6, selecting the appropriate one based on the
 // resolved remote address family.
-func dohDualStackQuicTransport(opt DoHClientOptions, tlsConfig *tls.Config, quicConfig *quic.Config) (http.RoundTripper, error) {
+func dohDualStackQuicTransport(target string, opt DoHClientOptions, tlsConfig *tls.Config, quicConfig *quic.Config) (http.RoundTripper, error) {
 	udpConn4, err := ListenUDPInNetNS(context.Background(), opt.NetNS, "udp4", &net.UDPAddr{IP: opt.LocalAddrV4, Port: 0}, opt.SocketOptions)
 	if err != nil {
 		return nil, err
 	}
 	qt4 := &quic.Transport{Conn: udpConn4}
 
-	udpConn6, err := ListenUDPInNetNS(context.Background(), opt.NetNS, "udp6", &net.UDPAddr{IP: opt.LocalAddrV6, Port: 0}, opt.SocketOptions)
+	udpConn6, err := ListenUDPInNetNS(context.Background(), opt.NetNS, "udp6", &net.UDPAddr{IP: opt.LocalAddrV6, Port: 0, Zone: localAddrZone(opt.LocalAddrV6, target)}, opt.SocketOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -525,6 +533,9 @@ func dohDualStackQuicTransport(opt DoHClientOptions, tlsConfig *tls.Config, quic
 		}
 		rAddr, err := net.ResolveUDPAddr("udp", addr)
 		if err != nil {
+			return nil, err
+		}
+		if err := checkXSocketZone(opt.NetNS, rAddr); err != nil {
 			return nil, err
 		}
 		dialFunc := dialFunc4

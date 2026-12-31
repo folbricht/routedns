@@ -198,6 +198,11 @@ func dialXSocket(path, network, address string, opts SocketOptions, localAddr ne
 	}
 	if localAddr != nil && !localAddr.IsUnspecified() {
 		_, lsa := sockaddrFromIP(localAddr, 0)
+		if lsa6, ok := lsa.(*unix.SockaddrInet6); ok && localAddr.IsLinkLocalUnicast() {
+			if sa6, ok := sa.(*unix.SockaddrInet6); ok {
+				lsa6.ZoneId = sa6.ZoneId
+			}
+		}
 		if err := unix.Bind(fd, lsa); err != nil {
 			unix.Close(fd)
 			return nil, fmt.Errorf("binding to local address %s: %w", localAddr, err)
