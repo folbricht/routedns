@@ -59,6 +59,8 @@ Validates DNSSEC signatures on responses from upstream resolvers. The validator 
 
 Responses with signatures can be too large for plain DNS over UDP, and truncated ones fail validation. When using such an upstream resolver, [retry truncated responses](caching.md#retrying-truncated-responses) over TCP.
 
+Validating a response can take several lookups of DNSKEY and DS records, unless the keys are cached. They are sent to the same upstream resolver on behalf of the client, so [routes](routing.md) that match on the client apply to them, and a [rate limiter](#rate-limiter) behind the validator counts them as queries of that client. Put the rate limiter in front of the validator to only count the queries clients make.
+
 By default, the validator uses the built-in IANA root trust anchors (KSK-2017 and KSK-2024). Custom trust anchors can be provided to override the defaults, or the validator can fetch them from a URL at startup.
 
 ### Configuration

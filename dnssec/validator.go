@@ -105,6 +105,8 @@ func (v *Validator) SetAnchor(owner string, tag uint16, alg, digestType uint8, d
 type validation struct {
 	*Validator
 
+	resolver func(q *dns.Msg) (*dns.Msg, error)
+
 	// Authority section of the response
 	ns       []dns.RR
 	nsRRsets map[rrsetKey][]dns.RR
@@ -122,6 +124,7 @@ func (v *Validator) newValidation(ns []dns.RR) *validation {
 	rrsets, sigs := groupRRsByTypeAndName(ns)
 	return &validation{
 		Validator: v,
+		resolver:  v.resolver,
 		ns:        ns,
 		nsRRsets:  rrsets,
 		nsSigs:    sigs,
@@ -152,6 +155,13 @@ func (v *validation) spendCryptoOp() error {
 // allow, and records that aren't authenticated are removed from the authority
 // section. Only NOERROR and NXDOMAIN responses can be valid.
 func (v *Validator) Validate(answer *dns.Msg) error {
+	return v.ValidateWithResolver(answer, v.resolver)
+}
+
+// ValidateWithResolver is like Validate, but uses the given function to resolve the
+// DNSSEC records needed for this response. The keys of zones are still cached for all
+// responses.
+func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.Msg) (*dns.Msg, error)) error {
 	if len(answer.Question) == 0 {
 		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
 	}
@@ -162,6 +172,7 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 	}
 	qtype := answer.Question[0].Qtype
 	val := v.newValidation(answer.Ns)
+	val.resolver = resolver
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
 	name, answered, related, synthesized := v.followAliases(rrsets, answer.Question[0].Name, qtype)
 

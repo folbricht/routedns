@@ -134,8 +134,11 @@ func TestDNSSECValidator(t *testing.T) {
 		{Name: "stripped.", Qtype: dns.TypeA, Qclass: dns.ClassINET}: {parse("stripped. 300 IN A 192.0.2.1")},
 	}
 	noDS := dns.Question{Name: "unsigned.", Qtype: dns.TypeDS, Qclass: dns.ClassINET}
+	client := ClientInfo{SourceIP: net.IP{192, 0, 2, 100}, DoHPath: "/dns-query", TLSServerName: "dns.test", Listener: "test-listener"}
 	upstream := &TestResolver{
 		ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+			// Lookups for DNSKEY and DS are for the client as well
+			require.Equal(t, client, ci, q.Question[0].String())
 			a := new(dns.Msg)
 			a.SetReply(q)
 			a.AuthenticatedData = true
@@ -172,7 +175,7 @@ func TestDNSSECValidator(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			q := new(dns.Msg)
 			q.SetQuestion(test.name, dns.TypeA)
-			a, err := v.Resolve(q, ClientInfo{})
+			a, err := v.Resolve(q, client)
 			require.NoError(t, err)
 			require.Equal(t, test.rcode, a.Rcode)
 			require.Equal(t, test.authenticated, a.AuthenticatedData)

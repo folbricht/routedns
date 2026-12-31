@@ -65,21 +65,7 @@ var defaultTrustAnchors = []TrustAnchor{
 
 // NewDNSSECValidator returns a new instance of a DNSSEC validator.
 func NewDNSSECValidator(id string, resolver Resolver, opt DNSSECValidatorOptions) (*DNSSECValidator, error) {
-	v := dnssec.NewValidator(
-		dnssec.WithResolver(func(q *dns.Msg) (*dns.Msg, error) {
-			a, err := resolver.Resolve(q, ClientInfo{})
-			if err != nil {
-				return nil, err
-			}
-			// A nil response means the DNSKEY/DS lookup was dropped upstream.
-			// The validator expects a message or an error, so turn it into one
-			// rather than let it dereference a nil message.
-			if a == nil {
-				return nil, fmt.Errorf("%s lookup for %q dropped by resolver", dns.TypeToString[q.Question[0].Qtype], qName(q))
-			}
-			return a, nil
-		}),
-	)
+	v := dnssec.NewValidator()
 
 	anchors := opt.TrustAnchors
 	if len(anchors) == 0 && opt.TrustAnchorURL != "" {
@@ -150,7 +136,12 @@ func (r *DNSSECValidator) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		return answer, nil
 	}
 
-	if err := r.validator.Validate(answer); err != nil {
+	// Upstream elements like routers can depend on the client, so send the lookups
+	// for DNSSEC records on its behalf too
+	lookup := func(q *dns.Msg) (*dns.Msg, error) {
+		return r.lookup(q, ci)
+	}
+	if err := r.validator.ValidateWithResolver(answer, lookup); err != nil {
 		if errors.Is(err, dnssec.ErrInsecureDelegation) {
 			log.Debug("insecure delegation, passing through", "error", err)
 			stripDNSSEC(answer, clientSetDo, clientHadEdns0, qtype)
@@ -169,6 +160,21 @@ func (r *DNSSECValidator) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 	answer.AuthenticatedData = true
 	stripDNSSEC(answer, clientSetDo, clientHadEdns0, qtype)
 	return answer, nil
+}
+
+// lookup resolves the DNSKEY and DS records needed to validate a response.
+func (r *DNSSECValidator) lookup(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+	a, err := r.resolver.Resolve(q, ci)
+	if err != nil {
+		return nil, err
+	}
+	// A nil response means the DNSKEY/DS lookup was dropped upstream.
+	// The validator expects a message or an error, so turn it into one
+	// rather than let it dereference a nil message.
+	if a == nil {
+		return nil, fmt.Errorf("%s lookup for %q dropped by resolver", dns.TypeToString[q.Question[0].Qtype], qName(q))
+	}
+	return a, nil
 }
 
 // stripDNSSEC removes DNSSEC records from the response if the client
