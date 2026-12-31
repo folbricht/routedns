@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	rdns "github.com/folbricht/routedns"
@@ -81,6 +84,16 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 			}
 		default:
 			return fmt.Errorf("resolver '%s': socks5-address is not supported by the %s protocol", id, r.Protocol)
+		}
+
+		// An interface on this host means nothing to the proxy. With a
+		// bootstrap address, that's the one the proxy connects to.
+		upstream := r.Address
+		if r.BootstrapAddr != "" && (r.Protocol == "dot" || r.Protocol == "doh") {
+			upstream = r.BootstrapAddr
+		}
+		if hasZone(upstream) {
+			return fmt.Errorf("resolver '%s': socks5-address is not supported with the zone in address '%s'", id, upstream)
 		}
 	}
 
@@ -235,6 +248,24 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 		return fmt.Errorf("unsupported protocol '%s' for resolver '%s'", r.Protocol, id)
 	}
 	return nil
+}
+
+// Returns true if the host in an address is an IPv6 address with a zone, like
+// fe80::1%eth0. The address can be a URL, a host with port, or just an IP.
+func hasZone(address string) bool {
+	host := address
+	if strings.Contains(address, "/") {
+		endpoint, _, _ := strings.Cut(address, "{") // Without the URL template
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return false
+		}
+		host = u.Hostname()
+	} else if h, _, err := net.SplitHostPort(address); err == nil {
+		host = h
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Zone() != ""
 }
 
 // Returns a dialer if a socks5 proxy is configured, nil otherwise. The netns

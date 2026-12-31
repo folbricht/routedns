@@ -476,6 +476,8 @@ Several resolver types support connecting to upstream servers through a SOCKS5 p
 
 Configuring a proxy for other resolvers is an error, since they would connect directly.
 
+The address of the upstream can't have an IPv6 zone, like `fe80::1%eth0`, since that's an interface on the RouteDNS host and not on the proxy. It is an error as well.
+
 If SOCKS5 is available, the following options can be used to configure it:
 
 Options:
