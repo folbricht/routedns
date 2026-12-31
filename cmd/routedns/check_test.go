@@ -478,6 +478,7 @@ func TestCheckSocks5Zone(t *testing.T) {
 		{"tcp", "[fe80::1%eth0]:53", "", true},
 		{"dot", "[fe80::1%5]:853", "", true},
 		{"doh", "https://[fe80::1%25eth0]/dns-query{?dns}", "", true},
+		{"doh", "https://[fe80::1%25eth0]{?dns}", "", true},
 		{"dot", "dns.example.com:853", "fe80::1%eth0", true},
 		{"doh", "https://dns.example.com/dns-query", "fe80::1%eth0", true},
 		{"udp", "[fe80::1]:53", "", false},

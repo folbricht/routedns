@@ -255,7 +255,8 @@ func instantiateResolver(id string, r resolver, resolvers map[string]rdns.Resolv
 func hasZone(address string) bool {
 	host := address
 	if strings.Contains(address, "/") {
-		u, err := url.Parse(address)
+		endpoint, _, _ := strings.Cut(address, "{") // Without the URL template
+		u, err := url.Parse(endpoint)
 		if err != nil {
 			return false
 		}
