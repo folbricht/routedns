@@ -184,6 +184,63 @@ func TestDNSSECValidator(t *testing.T) {
 	}
 }
 
+// Clients can be routed to resolvers that sign a zone with different keys.
+func TestDNSSECValidatorRoutes(t *testing.T) {
+	var anchors []TrustAnchor
+	newUpstream := func() Resolver {
+		key := &dns.DNSKEY{
+			Hdr:       dns.RR_Header{Name: "corp.", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 300},
+			Flags:     dns.ZONE | dns.SEP,
+			Protocol:  3,
+			Algorithm: dns.ECDSAP256SHA256,
+		}
+		priv, err := key.Generate(256)
+		require.NoError(t, err)
+		ds := key.ToDS(dns.SHA256)
+		anchors = append(anchors, TrustAnchor{Owner: "corp.", KeyTag: ds.KeyTag, Algorithm: ds.Algorithm, DigestType: ds.DigestType, Digest: ds.Digest})
+		return &TestResolver{
+			ResolveFunc: func(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
+				rr := dns.Copy(key)
+				if q.Question[0].Qtype == dns.TypeA {
+					rr = &dns.A{Hdr: dns.RR_Header{Name: "corp.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300}, A: net.IP{192, 0, 2, 1}}
+				}
+				sig := &dns.RRSIG{
+					Hdr:        dns.RR_Header{Name: "corp.", Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 300},
+					Algorithm:  key.Algorithm,
+					SignerName: "corp.",
+					KeyTag:     key.KeyTag(),
+					Inception:  uint32(time.Now().Add(-time.Hour).Unix()),
+					Expiration: uint32(time.Now().Add(time.Hour).Unix()),
+				}
+				if err := sig.Sign(priv.(crypto.Signer), []dns.RR{rr}); err != nil {
+					return nil, err
+				}
+				a := new(dns.Msg)
+				a.SetReply(q)
+				a.Answer = []dns.RR{rr, sig}
+				return a, nil
+			},
+		}
+	}
+	internal, err := NewRoute("", "", nil, nil, "", "", "10.0.0.0/8", "", "", "", "", newUpstream())
+	require.NoError(t, err)
+	external, err := NewRoute("", "", nil, nil, "", "", "", "", "", "", "", newUpstream())
+	require.NoError(t, err)
+	router := NewRouter("test-dnssec-router")
+	router.Add(internal, external)
+	v, err := NewDNSSECValidator("test-dnssec-routes", router, DNSSECValidatorOptions{TrustAnchors: anchors})
+	require.NoError(t, err)
+
+	for _, client := range []net.IP{{10, 0, 0, 1}, {192, 0, 2, 100}, {10, 0, 0, 1}} {
+		q := new(dns.Msg)
+		q.SetQuestion("corp.", dns.TypeA)
+		a, err := v.Resolve(q, ClientInfo{SourceIP: client})
+		require.NoError(t, err)
+		require.Equal(t, dns.RcodeSuccess, a.Rcode, client.String())
+		require.True(t, a.AuthenticatedData, client.String())
+	}
+}
+
 func TestDNSSECValidatorLogOnlyMode(t *testing.T) {
 	// Upstream returns unsigned data for a domain with DS records
 	upstream := &TestResolver{

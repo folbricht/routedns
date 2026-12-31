@@ -113,6 +113,11 @@ type validation struct {
 	nsSigs   map[rrsetKey][]*dns.RRSIG
 	signers  map[rrsetKey]string // Set by nsSigners()
 
+	keys         map[string][]*dns.DNSKEY // Keys of zones looked up for this response
+	usedCache    bool                     // Set if keys from the cache were used
+	skipCache    bool                     // Don't use keys from the cache
+	lookupFailed bool                     // Set if a DNS query failed
+
 	noDS      map[string]bool // Names without DS, true if it's an insecure delegation
 	hashes    map[nsec3Hash]string
 	lookups   int       // Remaining DNS queries
@@ -128,6 +133,7 @@ func (v *Validator) newValidation(ns []dns.RR) *validation {
 		ns:        ns,
 		nsRRsets:  rrsets,
 		nsSigs:    sigs,
+		keys:      make(map[string][]*dns.DNSKEY),
 		noDS:      make(map[string]bool),
 		hashes:    make(map[nsec3Hash]string),
 		lookups:   maxLookups,
@@ -160,7 +166,8 @@ func (v *Validator) Validate(answer *dns.Msg) error {
 
 // ValidateWithResolver is like Validate, but uses the given function to resolve the
 // DNSSEC records needed for this response. The keys of zones are still cached for all
-// responses.
+// responses. Since resolvers can return different keys for a zone, those in the cache
+// aren't used to reject a response.
 func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.Msg) (*dns.Msg, error)) error {
 	if len(answer.Question) == 0 {
 		return fmt.Errorf("%w: response has no question", ErrDenialOfExistence)
@@ -170,9 +177,23 @@ func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.M
 	if answer.Rcode != dns.RcodeSuccess && answer.Rcode != dns.RcodeNameError {
 		return fmt.Errorf("%w: %d", ErrRcode, answer.Rcode)
 	}
-	qtype := answer.Question[0].Qtype
 	val := v.newValidation(answer.Ns)
 	val.resolver = resolver
+	err := val.validate(answer)
+	if err != nil && val.usedCache && !val.lookupFailed && !errors.Is(err, ErrInsecureDelegation) && !errors.Is(err, ErrLimitExceeded) {
+		// The cached keys could be from a resolver with another version of the zone, or
+		// outdated. Try again without them, but within the same limits.
+		val.skipCache = true
+		val.signers = nil
+		err = val.validate(answer)
+	}
+	return err
+}
+
+// validate the response as described in Validate. It is not modified if that fails,
+// other than lowering the TTL of records with a valid signature.
+func (v *validation) validate(answer *dns.Msg) error {
+	qtype := answer.Question[0].Qtype
 	rrsets, sigs := groupRRsByTypeAndName(answer.Answer)
 	name, answered, related, synthesized := v.followAliases(rrsets, answer.Question[0].Name, qtype)
 
@@ -183,7 +204,7 @@ func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.M
 		if synthesized[key] || !related[key] {
 			continue
 		}
-		err := val.validateAnswerRRset(key, rrset, sigs[key])
+		err := v.validateAnswerRRset(key, rrset, sigs[key])
 		if errors.Is(err, ErrInsecureDelegation) {
 			insecure = err
 		} else if err != nil {
@@ -192,13 +213,13 @@ func (v *Validator) ValidateWithResolver(answer *dns.Msg, resolver func(q *dns.M
 	}
 
 	if !answered || answer.Rcode == dns.RcodeNameError {
-		if err := val.validateDenial(name, qtype, answer.Rcode); err != nil {
+		if err := v.validateDenial(name, qtype, answer.Rcode); err != nil {
 			return err
 		}
 	}
 	answer.Answer = removeUnrelated(answer.Answer, related)
 	if insecure == nil {
-		answer.Ns = val.authenticatedNs()
+		answer.Ns = v.authenticatedNs()
 	}
 	return insecure
 }
@@ -432,7 +453,7 @@ func (v *validation) findZone(name string) (zone string, keys []*dns.DNSKEY, err
 	n := dns.CountLabel(name)
 	for ; n >= 0; n-- {
 		zone = lastNLabels(name, n)
-		if keys = v.ks.getDNSKEY(zone); keys != nil {
+		if keys = v.knownKeys(zone); keys != nil {
 			break
 		}
 		if anchors := v.anchors[zone]; len(anchors) > 0 {
@@ -515,6 +536,19 @@ func isSupported(ds *dns.DS) bool {
 	return false
 }
 
+// knownKeys returns the validated keys of a zone if they were looked up already, for
+// this response or an earlier one.
+func (v *validation) knownKeys(zone string) []*dns.DNSKEY {
+	if keys := v.keys[zone]; keys != nil || v.skipCache {
+		return keys
+	}
+	keys := v.ks.getDNSKEY(zone)
+	if keys != nil {
+		v.usedCache = true
+	}
+	return keys
+}
+
 // zoneKeys returns the DNSKEY RRset of a zone, validated with its authenticated
 // DS records. RFC 4035 §5.2 forbids using the SEP flag during validation, so any
 // key in the set may sign any RRset in the zone, which is what lets a single
@@ -522,7 +556,7 @@ func isSupported(ds *dns.DS) bool {
 // or empty if they're trust anchors.
 func (v *validation) zoneKeys(zone string, ds []*dns.DS, parent string) ([]*dns.DNSKEY, error) {
 	// Check cache first
-	if keys := v.ks.getDNSKEY(zone); keys != nil {
+	if keys := v.knownKeys(zone); keys != nil {
 		return keys, nil
 	}
 
@@ -575,6 +609,7 @@ func (v *validation) zoneKeys(zone string, ds []*dns.DS, parent string) ([]*dns.
 		ttl = min(ttl, v.ks.ttl(parent))
 	}
 	v.ks.addDNSKEY(zone, keys, ttl)
+	v.keys[zone] = keys
 
 	return keys, nil
 }
@@ -593,9 +628,11 @@ func (v *validation) lookup(name string, rrtype uint16) (rrset []dns.RR, sigs []
 	q.MsgHdr.CheckingDisabled = true
 	a, err := v.resolver(q)
 	if err != nil {
+		v.lookupFailed = true
 		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: %w", dns.TypeToString[rrtype], name, err)
 	}
 	if a.Rcode != dns.RcodeSuccess && a.Rcode != dns.RcodeNameError {
+		v.lookupFailed = true
 		return nil, nil, nil, fmt.Errorf("failed to lookup %s for %s: rcode %s", dns.TypeToString[rrtype], name, dns.RcodeToString[a.Rcode])
 	}
 	rrsets, allSigs := groupRRsByTypeAndName(a.Answer)
