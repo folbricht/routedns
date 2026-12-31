@@ -137,9 +137,9 @@ func (d GenericDNSClient) Dial(address string) (*dns.Conn, error) {
 		if localAddr != nil {
 			switch network {
 			case "tcp":
-				nd.LocalAddr = &net.TCPAddr{IP: localAddr}
+				nd.LocalAddr = &net.TCPAddr{IP: localAddr, Zone: localAddrZone(localAddr, address)}
 			case "udp":
-				nd.LocalAddr = &net.UDPAddr{IP: localAddr}
+				nd.LocalAddr = &net.UDPAddr{IP: localAddr, Zone: localAddrZone(localAddr, address)}
 			}
 		}
 		dialer = nd
@@ -263,4 +263,15 @@ func selectLocalAddr(target string, localAddr, localAddrV4, localAddrV6 net.IP) 
 		}
 	}
 	return localAddr
+}
+
+// localAddrZone returns the zone needed to bind to a link-local IPv6 address. Local
+// addresses don't have one, so it's the zone of the target.
+func localAddrZone(localAddr net.IP, target string) string {
+	if localAddr.To4() != nil || !localAddr.IsLinkLocalUnicast() {
+		return ""
+	}
+	host, _, _ := net.SplitHostPort(target)
+	addr, _ := netip.ParseAddr(host)
+	return addr.Zone()
 }

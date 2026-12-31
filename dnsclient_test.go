@@ -143,3 +143,19 @@ func TestClientUDPSizeLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalAddrZone(t *testing.T) {
+	tests := []struct {
+		local, target, zone string
+	}{
+		{"fe80::2", "[fe80::1%eth0]:53", "eth0"},
+		{"fe80::2", "[fe80::1]:53", ""},
+		{"fe80::2", "example.com:53", ""},
+		{"fd00::2", "[fe80::1%eth0]:53", ""},
+		{"169.254.0.2", "[fe80::1%eth0]:53", ""},
+		{"", "[fe80::1%eth0]:53", ""},
+	}
+	for _, tt := range tests {
+		require.Equal(t, tt.zone, localAddrZone(net.ParseIP(tt.local), tt.target), "%+v", tt)
+	}
+}

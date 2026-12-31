@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -129,11 +130,11 @@ func NewDoQClient(id, endpoint string, opt DoQClientOptions) (*DoQClient, error)
 	// When both V4 and V6 local addresses are specified, create two QUIC connections
 	// since a UDP socket bound to an IPv4 address cannot reach IPv6 endpoints and vice versa.
 	if opt.LocalAddrV4 != nil && opt.LocalAddrV6 != nil {
-		qConn4, err := newQuicConnection(opt.LocalAddrV4, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
+		qConn4, err := newQuicConnection(opt.LocalAddrV4, endpoint, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
 		if err != nil {
 			return nil, err
 		}
-		qConn6, err := newQuicConnection(opt.LocalAddrV6, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
+		qConn6, err := newQuicConnection(opt.LocalAddrV6, endpoint, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +151,7 @@ func NewDoQClient(id, endpoint string, opt DoQClientOptions) (*DoQClient, error)
 		if opt.LocalAddrV6 != nil {
 			lAddr = opt.LocalAddrV6
 		}
-		qConn, err := newQuicConnection(lAddr, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
+		qConn, err := newQuicConnection(lAddr, endpoint, tlsConfig, config, opt.Use0RTT, opt.NetNS, opt.SocketOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -223,6 +224,9 @@ func (d *DoQClient) Resolve(q *dns.Msg, ci ClientInfo) (*dns.Msg, error) {
 		local = d.connection.lAddr
 	}
 	rAddr, err := resolveUDPAddr(ctx, d.endpoint, local)
+	if err == nil {
+		err = checkXSocketZone(d.NetNS, rAddr)
+	}
 	if err != nil {
 		d.metrics.err.Add("resolve", 1)
 		return nil, err
@@ -414,6 +418,18 @@ func resolveUDPAddr(ctx context.Context, endpoint string, local net.IP) (*net.UD
 	return &net.UDPAddr{IP: addr.IP, Port: portNum, Zone: addr.Zone}, nil
 }
 
+// checkXSocketZone returns an error if the zone of an address is a name and the socket
+// is from an xsocket-server. The name can't be looked up in the namespace of the server.
+func checkXSocketZone(ns *NetNS, addr *net.UDPAddr) error {
+	if !ns.usesXSocket() || addr.Zone == "" {
+		return nil
+	}
+	if _, err := strconv.ParseUint(addr.Zone, 10, 32); err != nil {
+		return fmt.Errorf("numeric zone ID required for xsocket in %q: %w", addr, err)
+	}
+	return nil
+}
+
 // QUIC connection that automatically restarts when it's used after having
 // timed out. Needed since the quic.Transport doesn't have any connection
 // management and timed out connections aren't restarted. This one uses
@@ -446,9 +462,9 @@ type quicDial struct {
 	err  error
 }
 
-func newQuicConnection(lAddr net.IP, tlsConfig *tls.Config, config *quic.Config, use0RTT bool, netns *NetNS, sockOpts SocketOptions) (*quicConnection, error) {
+func newQuicConnection(lAddr net.IP, endpoint string, tlsConfig *tls.Config, config *quic.Config, use0RTT bool, netns *NetNS, sockOpts SocketOptions) (*quicConnection, error) {
 	// Initialize the local UDP connection, it'll be re-used for all connections
-	udpConn, err := ListenUDPInNetNS(context.Background(), netns, "udp", &net.UDPAddr{IP: lAddr, Port: 0}, sockOpts)
+	udpConn, err := ListenUDPInNetNS(context.Background(), netns, "udp", &net.UDPAddr{IP: lAddr, Port: 0, Zone: localAddrZone(lAddr, endpoint)}, sockOpts)
 	if err != nil {
 		Log.Error("couldn't listen on UDP socket on local address", "error", err, "local", lAddr.String())
 		return nil, err
