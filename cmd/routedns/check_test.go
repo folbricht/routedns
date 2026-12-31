@@ -467,3 +467,42 @@ resolver = "upstream"
 		}
 	}
 }
+
+// The proxy can't use a zone, which is the name of an interface on this host.
+func TestCheckSocks5Zone(t *testing.T) {
+	tests := []struct {
+		protocol, address, bootstrap string
+		invalid                      bool
+	}{
+		{"udp", "[fe80::1%eth0]:53", "", true},
+		{"tcp", "[fe80::1%eth0]:53", "", true},
+		{"dot", "[fe80::1%5]:853", "", true},
+		{"doh", "https://[fe80::1%25eth0]/dns-query{?dns}", "", true},
+		{"dot", "dns.example.com:853", "fe80::1%eth0", true},
+		{"doh", "https://dns.example.com/dns-query", "fe80::1%eth0", true},
+		{"udp", "[fe80::1]:53", "", false},
+		{"dot", "dns.example.com:853", "2001:db8::1", false},
+		{"doh", "https://[2001:db8::1]/dns-query{?dns}", "", false},
+	}
+	for _, test := range tests {
+		for _, socks5 := range []string{"", `socks5-address = "127.0.0.1:1080"`} {
+			err := check(t, `
+[resolvers.upstream]
+address = "`+test.address+`"
+bootstrap-address = "`+test.bootstrap+`"
+protocol = "`+test.protocol+`"
+`+socks5+`
+
+[listeners.local-udp]
+address = "127.0.0.1:5399"
+protocol = "udp"
+resolver = "upstream"
+`)
+			if socks5 != "" && test.invalid {
+				require.ErrorContains(t, err, "not supported with the zone", "%+v", test)
+			} else {
+				require.NoError(t, err, "%+v", test)
+			}
+		}
+	}
+}
