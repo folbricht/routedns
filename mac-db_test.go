@@ -49,7 +49,7 @@ func TestMACDB(t *testing.T) {
 		"# some comment",
 		"              ",
 		"01:23:45:ab:cd:ef",
-		"01:01:01:ff:ff:ff",
+		"01:01:01:ff:ff:ff # printer",
 	})
 
 	m, err := NewMACDB("testlist", loader)
@@ -61,6 +61,7 @@ func TestMACDB(t *testing.T) {
 	}{
 		{[]byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}, false},
 		{[]byte{0x01, 0x23, 0x45, 0xab, 0xcd, 0xef}, true},
+		{[]byte{0x01, 0x01, 0x01, 0xff, 0xff, 0xff}, true},
 	}
 	for _, test := range tests {
 		msg := new(dns.Msg)

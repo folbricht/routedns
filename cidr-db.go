@@ -31,6 +31,7 @@ func NewCidrDB(name string, loader BlocklistLoader) (*CidrDB, error) {
 		if strings.HasPrefix(r, "#") || r == "" {
 			return nil
 		}
+		r = strings.TrimSpace(strings.Split(r, "#")[0]) // possible comment at the end of the line
 		// Append a mask suffix if there isn't one already. The colon decides,
 		// since the v4-mapped form of an address carries both it and the dots.
 		if !strings.Contains(r, "/") {
