@@ -31,6 +31,7 @@ func NewMACDB(name string, loader BlocklistLoader) (*MACDB, error) {
 		if strings.HasPrefix(r, "#") || r == "" {
 			return nil
 		}
+		r = strings.TrimSpace(strings.Split(r, "#")[0]) // possible comment at the end of the line
 		mac, err := parseMAC(r)
 		if err != nil {
 			return err

@@ -12,6 +12,7 @@ func TestCidrDB(t *testing.T) {
 		"127.0.0.0/24",
 		"1.2.0.0/16",
 		"2a03:2880:f101:83::0/64",
+		"192.0.2.0/24 # network",
 	})
 	db, err := NewCidrDB("testlist", loader)
 	require.NoError(t, err)
@@ -20,6 +21,7 @@ func TestCidrDB(t *testing.T) {
 		ip    net.IP
 		match bool
 	}{
+		{ip: net.ParseIP("192.0.2.1"), match: true},
 		{ip: net.ParseIP("127.0.0.1"), match: true},
 		{ip: net.ParseIP("1.2.0.0"), match: true},
 		{ip: net.ParseIP("192.168.1.1"), match: false},
